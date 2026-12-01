@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="../SystemVerilogCore/SystemVerilogCore.csproj" />
+  <Project Path="../SystemVerilogLanguageServer/SystemVerilogLanguageServer.csproj" />
+  <Project Path="SystemVerilogVSCodeExtension/SystemVerilogVSCodeExtension.csproj" />
+</Solution>
