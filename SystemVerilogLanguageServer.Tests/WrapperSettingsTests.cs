@@ -496,7 +496,11 @@ public sealed class WrapperSettingsTests
             NavigateNodeMenuBuilder.InvokeResult? result = contribution.Invoke(id, context, null);
 
             Assert.NotNull(result);
-            Assert.Contains("kind: file", result!.Text);
+            // The row declares the server's "showProperty" action, which answers
+            // with a FORM kind now (the properties are rendered by the shared form
+            // machinery, not as a text dump).
+            Assert.Equal(
+                SystemVerilogCore.Menus.NodePropertyFormBuilder.FormKind, result!.FormKind);
             // and the marker is restored for the next menu build
             Assert.True(HierarchyMenuCatalog.Find(id)!.ContributedByHost);
         }

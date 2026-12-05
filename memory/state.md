@@ -1,7 +1,7 @@
 # 現在の状態
 
-- 最終更新: `@project` 子ノードのセーブ時消失の修正 / Messages の 1 カラム化 /
-  wrapper の Simulation ダミーメニュー
+- 最終更新: RTL Hierarchy の **Property メニューをフォーム化**
+  (AutoConnect と同じ行フォーム機構に載せた)
 
 ## このリポジトリの現在地
 
@@ -16,7 +16,7 @@
 - **動く状態**: `dotnet build` は成功する (警告のみ)。拡張は F5 で起動し、wrapper を stdio で spawn する。
   直近の build 確認時に `MSB3027` / `MSB3021` が出たのは、起動中のサーバ / Visual Studio が
   DLL をロックしていたため。コードのエラーではない。
-- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **368 件合格**。
+- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **382 件合格**。
   実パーサを駆動する一部のテストは `CodeEditor2VerilogPlugin` (別リポジトリ) を必要とするため、
   `.csproj` の `PluginVerilogAvailable` で存在を検出し、無い場合はそのファイルを
   `<Compile Remove>` してビルドから外す (以前は 31 件の `CS0246` でビルド自体が失敗していた)。
@@ -102,6 +102,37 @@
 - `ToolMenuCatalog` の `connectionCheck` は **`DesktopOnly` を外した**
   (トレースが UI フリーになり、結果は両ホストが描ける行フォームになったため)。
   有効判定は `SnippetProvider.HasDataObjectAt` (ツール本体と同じ規則)。
+
+### Property メニューはフォーム (確定)
+
+- RTL Hierarchy の **Property** 行は、テキスト (read-only document) ではなく
+  **`UiSelectionForm`** を返す。AutoConnect / portConnectionCreate /
+  connectionCheck と**同じ機構**に載せている
+  (`NodePropertyFormBuilder.Describe` → `UiSelectionFormController` →
+  `rtl/ui/open`)。**対話モデルの実装は増やしていない**。
+- 行は `name: value` (`kind: file`, `path: src/top.sv`, `errors: 0`, ...)。
+  値は `UiSelectionRow.CurrentValue` に載せ、`RenderRow` が
+  `name: value` に組み立てる。`Key` は property 名なので、将来
+  「宣言へジャンプ」行を足す時もフォームの形を変えずに済む。
+- **navigation 行として描く** (`Activate` を設定): property は事実であって
+  選択ではないので accept / reject / apply は出さず、Esc で閉じる。
+- 新しい form kind **`nodeProperty`** を `rtl/ui/open` に追加。`snippetForm` を
+  使い回さないのは、これが **caret 位置ではなく node** のフォームだから
+  (document offset が要らない)。
+- ノードは `rtl/hierarchyMenuInvoke` の応答が **echo** する
+  (`formKind` + `node`)。クライアントはそれをそのまま `rtl/ui/open` へ渡すので、
+  「メニューを出したノード」と「フォームのノード」が構造的に一致する。
+- `InvokeResult.Text` は Property では**空**。クライアントは
+  `formKind` があれば form、無ければ従来どおり text を開く。
+- クライアント: `hierarchy.js` の `showNodeForm` が `uiView.showUiForm` に
+  委譲する (`require('./uiView')` を defensive に読み込み)。**2 つ目の webview は
+  作らない**。`uiView.js` は `options.node` がある時 `nodeScoped` として扱い、
+  アクティブエディタ無しでも開ける (RTL Hierarchy は file を開いていなくても使える)。
+- `NodePropertyFormBuilder` は事実だけを出す: parse 結果が無ければ
+  「parsed: no」と書き、`errors: 0` のような**嘘をつかない**。
+  top module だけはホストの simulation setup text から `top:` 行を再利用する。
+- **注意**: desktop エディタは別リポジトリ。`InvokeResult.FormKind` を解釈するのは
+  まだ VS Code 側だけなので、desktop 側は追従が必要 (Text が空になる)。
 
 ### セーブで子ノードが一瞬消える問題 (修正済み)
 
@@ -213,7 +244,7 @@
 
 ## 未解決 / 注意が必要な点
 
-- **テストの 2 層構造**: デスクトップエディタ非依存の 368 件は常に動く。実パーサ依存の層
+- **テストの 2 層構造**: デスクトップエディタ非依存の 382 件は常に動く。実パーサ依存の層
   (`SvTestsParserTests` / `ParserBackedAdapterTests` / `VerilogTreeBuilderTests` / `SimulationSetupTests` /
   `UiControllerRoundTripTests` / `ConnectionCheckTests` ほか計 26 ファイル) は
   `CodeEditor2VerilogPlugin` が無いと **コンパイル対象から外れる**ため、
@@ -285,3 +316,10 @@
     `HasHierarchyChildren` の意味を確認すること。
 12. **Messages の 1 カラム化を実機で確認する**: 自動テストは行テキストまで。
     狭い Auxiliary Bar で折り返しが読めるかは GUI でしか分からない。
+13. **desktop エディタを `InvokeResult.FormKind` に追従させる**。Property 行が
+    text ではなく form を返すようになったので、`Text` が空のまま表示しようとすると
+    何も出ない。desktop 側は別リポジトリなので、同じ `rtl/ui/open` 相当の
+    経路 (`UiSelectionFormController`) に繋ぐ必要がある。
+14. **Property フォームを実機で確認する**: 自動テストは行の内容と
+    「accept/reject/apply が出ないこと」まで。パネルの見た目と、
+    RTL Hierarchy から file を開かずに Property を出せることは GUI で確かめる。

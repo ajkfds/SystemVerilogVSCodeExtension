@@ -267,6 +267,42 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// A node-menu row that answers with a form must OPEN the form, not a
+    /// document.
+    ///
+    /// <para>
+    /// The Property row used to answer with text, which the client opened as a
+    /// read-only document. It now answers with a <c>formKind</c>, and the client
+    /// has to forward that (plus the node the server echoed back) to
+    /// <c>rtl/ui/open</c> - the same request the auto-connect snippet uses. A
+    /// missing branch here would silently show nothing.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Hierarchy_OpensAFormWhenTheRowAsksForOne()
+    {
+        string hierarchy = StripComments(ReadScript("hierarchy.js"));
+        Assert.Contains("result.formKind", hierarchy);
+        Assert.Contains("showNodeForm(", hierarchy);
+        // It must run BEFORE the text branch, or the row would still be shown as
+        // a document.
+        int formBranch = hierarchy.IndexOf("if (result.formKind)", StringComparison.Ordinal);
+        int textBranch = hierarchy.IndexOf("if (result.text)", StringComparison.Ordinal);
+        Assert.True(formBranch >= 0 && textBranch >= 0);
+        Assert.True(formBranch < textBranch,
+            "the form branch must come before the text branch");
+
+        // The form goes through the shared view, not a second webview.
+        Assert.Contains("uiView.showUiForm(", hierarchy);
+        Assert.Contains("require('./uiView')", hierarchy);
+
+        // The node-scoped form does not need an open editor.
+        string ui = StripComments(ReadScript("uiView.js"));
+        Assert.Contains("nodeScoped", ui);
+        Assert.Contains("params.nodeKind", ui);
+    }
+
+    /// <summary>
     /// Saving must let the SERVER decide when the tree is redrawn.
     ///
     /// <para>
