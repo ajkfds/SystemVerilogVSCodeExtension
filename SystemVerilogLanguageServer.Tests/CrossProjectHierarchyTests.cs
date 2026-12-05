@@ -204,6 +204,205 @@ public class CrossProjectHierarchyTests : IDisposable
     }
 
     /// <summary>
+    /// Saving a file that instantiates a cross-project module must NOT drop the
+    /// child node, not even for a moment.
+    ///
+    /// <para>
+    /// The reported symptom was that Ctrl+S made the child of a
+    /// <c>// @project</c> instantiation vanish from the RTL Hierarchy and then
+    /// come back. A save re-parses the file (<c>didSave</c> →
+    /// <c>Rebuild</c>), and the re-parse has to leave the cross-project
+    /// resolution exactly as it was: the instantiated module lives in ANOTHER
+    /// project's definition name space, so anything the re-parse does to that
+    /// table (or to the target file's parse result) makes the node unresolvable
+    /// and the tree builder skips it.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void SavingTheFile_KeepsTheCrossProjectChild()
+    {
+        File.WriteAllText(Path.Combine(_rootB, "borrowed.sv"), "module borrowed; endmodule\n");
+        string topPath = Path.Combine(_rootA, "top.sv");
+        File.WriteAllText(topPath, CrossProjectTopText);
+
+        LspHandler handler = CreateHandler();
+        DidOpen(handler, topPath, CrossProjectTopText);
+
+        // The node is there before the save.
+        FindNode(ExpandFile(handler, topPath), "u_borrowed");
+
+        // Ctrl+S: the client sends didSave with the current text.
+        string uri = new Uri(topPath).AbsoluteUri;
+        SendNotification(handler, "textDocument/didSave", new
+        {
+            textDocument = new { uri },
+            text = CrossProjectTopText,
+        });
+
+        // ... and it must still be there afterwards.
+        JsonElement after = ExpandFile(handler, topPath);
+        FindNode(after, "u_borrowed");
+        Assert.Equal("crossProject",
+            FindNode(after, "u_borrowed").GetProperty("labelStyle").GetString());
+    }
+
+    /// <summary>
+    /// The re-parse must never publish an empty parse result.
+    ///
+    /// <para>
+    /// This is the invariant behind the reported bug: the tree is redrawn from
+    /// another thread while the save re-parses, and a reader that observes the
+    /// moment when the old result has been dropped but the new one has not
+    /// landed yet sees "this file has no parse result" - so
+    /// <c>HasHierarchyChildren</c> answers false and the children vanish.
+    /// </para>
+    ///
+    /// <para>
+    /// The check is deterministic rather than a race: it asserts the invariant
+    /// the fix establishes (the previous result stays readable until the new one
+    /// replaces it), which a timing-dependent test could never pin down.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void ReplacingTheText_KeepsThePreviousParseResultReadable()
+    {
+        File.WriteAllText(Path.Combine(_rootB, "borrowed.sv"), "module borrowed; endmodule\n");
+        string topPath = Path.Combine(_rootA, "top.sv");
+        File.WriteAllText(topPath, CrossProjectTopText);
+
+        LspHandler handler = CreateHandler();
+        DidOpen(handler, topPath, CrossProjectTopText);
+
+        string uri = new Uri(topPath).AbsoluteUri;
+        InMemoryProject project = (InMemoryProject)typeof(LspHandler)
+            .GetMethod("GetOrCreateProjectForUri",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(handler, new object[] { uri })!;
+        InMemoryFile file = (InMemoryFile)project.FindFile(uri)!;
+
+        Assert.True(file.HasHierarchyChildren(), "the file must be expandable before the edit");
+
+        // Replace the buffer text WITHOUT re-parsing, i.e. the state a save is in
+        // between "the new text is in the buffer" and "the new parse landed".
+        // The folder listing (HasHierarchyChildren) and a name-space lookup both
+        // read the parse result in that window, and dropping it there is what
+        // made the cross-project child vanish until the next redraw.
+        file.SetText(CrossProjectTopText + "\n");
+
+        Assert.NotNull(file.ParsedDocument);
+        Assert.True(file.HasHierarchyChildren(),
+            "replacing the text must not make the file look unparsed");
+    }
+
+    /// <summary>
+    /// The realistic save sequence: open, edit (didChange), save (didSave).
+    ///
+    /// <para>
+    /// An edit is what makes the server re-parse the buffer, and a save makes it
+    /// re-parse again. If either pass loses the cross-project resolution, the
+    /// child is gone until the next expansion re-resolves it - which is the
+    /// reported "disappears once and comes back".
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void EditingThenSaving_KeepsTheCrossProjectChild()
+    {
+        File.WriteAllText(Path.Combine(_rootB, "borrowed.sv"), "module borrowed; endmodule\n");
+        string topPath = Path.Combine(_rootA, "top.sv");
+        File.WriteAllText(topPath, CrossProjectTopText);
+
+        LspHandler handler = CreateHandler();
+        DidOpen(handler, topPath, CrossProjectTopText);
+        string uri = new Uri(topPath).AbsoluteUri;
+
+        // type a blank line, then save
+        const string edited = CrossProjectTopText + "\n";
+        SendNotification(handler, "textDocument/didChange", new
+        {
+            textDocument = new { uri, version = 2 },
+            contentChanges = new[] { new { text = edited } },
+        });
+        FindNode(ExpandFile(handler, topPath), "u_borrowed");
+
+        SendNotification(handler, "textDocument/didSave", new
+        {
+            textDocument = new { uri },
+            text = edited,
+        });
+        FindNode(ExpandFile(handler, topPath), "u_borrowed");
+    }
+
+    /// <summary>
+    /// The FILE node must keep advertising the expansion arrow across a save.
+    ///
+    /// <para>
+    /// The folder listing derives <c>hasChildren</c> from
+    /// <c>InMemoryFile.HasHierarchyChildren()</c>, which reads the parse result
+    /// directly. A save re-parses the buffer; if the listing can observe the
+    /// moment before the new result is stored, the arrow vanishes and the client
+    /// collapses the node - which also looks like "the children disappeared".
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void SavingTheFile_KeepsTheFileNodeExpandable()
+    {
+        File.WriteAllText(Path.Combine(_rootB, "borrowed.sv"), "module borrowed; endmodule\n");
+        string topPath = Path.Combine(_rootA, "top.sv");
+        File.WriteAllText(topPath, CrossProjectTopText);
+
+        LspHandler handler = CreateHandler();
+        DidOpen(handler, topPath, CrossProjectTopText);
+        string uri = new Uri(topPath).AbsoluteUri;
+
+        Assert.True(FileNodeHasChildren(handler, "top.sv"));
+
+        SendNotification(handler, "textDocument/didSave", new
+        {
+            textDocument = new { uri },
+            text = CrossProjectTopText,
+        });
+
+        Assert.True(FileNodeHasChildren(handler, "top.sv"),
+            "the saved file must still advertise its instance children");
+    }
+
+    /// <summary>
+    /// The folder listing's <c>hasChildren</c> for one file.
+    ///
+    /// <para>
+    /// The listing is addressed by the folder path, and the workspace root's own
+    /// path is the empty string (its children are listed directly). The node has
+    /// to be found by walking the listed folders, because the workspace root
+    /// itself is not a node in a multi-root window.
+    /// </para>
+    /// </para>
+    /// </summary>
+    private bool FileNodeHasChildren(LspHandler handler, string fileName)
+    {
+        foreach (string folderPath in new[] { string.Empty, Path.GetFileName(_rootA) })
+        {
+            JsonElement result = Request(handler, "rtl/hierarchy", new
+            {
+                expandToken = SystemVerilogLanguageServer.ExpandToken.ForFolder(folderPath, null),
+            });
+            foreach (JsonElement node in result.GetProperty("nodes").EnumerateArray())
+            {
+                if (node.GetProperty("label").GetString() != fileName) continue;
+                return node.GetProperty("hasChildren").GetBoolean();
+            }
+        }
+        throw new Xunit.Sdk.XunitException("file node '" + fileName + "' not listed");
+    }
+
+    /// <summary>Sends one LSP notification.</summary>
+    private static void SendNotification(LspHandler handler, string method, object parameters)
+    {
+        string json = JsonSerializer.Serialize(parameters);
+        using JsonDocument doc = JsonDocument.Parse(json);
+        handler.TryHandleNotification(method, doc.RootElement, default);
+    }
+
+    /// <summary>
     /// The style must be a NAME, never a colour: a host maps it onto its own
     /// palette, which is what keeps the tree theme-aware.
     /// </summary>

@@ -267,6 +267,41 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// Saving must let the SERVER decide when the tree is redrawn.
+    ///
+    /// <para>
+    /// <c>send</c> is fire-and-forget, so a client-side redraw right after it ran
+    /// the hierarchy fetch before the server had re-parsed the file. The client
+    /// then rebuilt the tree from the previous parse result, and an
+    /// instantiation that only resolves once the file is parsed again
+    /// (<c>// @project</c>) lost its child node until the next redraw. The server
+    /// pushes <c>rtl/hierarchyInvalidated</c> after <c>didSave</c>, which is the
+    /// ordering guarantee; the client only redraws when the notification could
+    /// not be sent.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void DidSave_DoesNotRedrawBeforeTheServerReParsed()
+    {
+        string text = StripComments(ReadScript("extension.js"));
+
+        int handler = text.IndexOf("onDidSaveTextDocument", StringComparison.Ordinal);
+        Assert.True(handler >= 0, "the save handler must exist");
+
+        // The handler must not end with an unconditional redraw: the only
+        // refreshTree call in it belongs to the catch (send failed).
+        int end = text.IndexOf("onDidChangeWorkspaceFolders", handler, StringComparison.Ordinal);
+        Assert.True(end > handler);
+        string body = text.Substring(handler, end - handler);
+
+        int refresh = body.IndexOf("refreshTree()", StringComparison.Ordinal);
+        Assert.True(refresh >= 0, "the failure path still redraws");
+        int catchIndex = body.IndexOf("catch", StringComparison.Ordinal);
+        Assert.True(catchIndex >= 0 && catchIndex < refresh,
+            "refreshTree() must only run when the didSave notification failed");
+    }
+
+    /// <summary>
     /// The client must never apply an edit whose range is missing.
     ///
     /// <para>

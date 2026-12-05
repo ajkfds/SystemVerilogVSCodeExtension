@@ -1,7 +1,7 @@
 # 現在の状態
 
-- 最終更新: `AutoConnect` の `Snippets` 配下への移動と
-  **Connection Check** (`Snippets.ConnectionCheck`) の実装
+- 最終更新: `@project` 子ノードのセーブ時消失の修正 / Messages の 1 カラム化 /
+  wrapper の Simulation ダミーメニュー
 
 ## このリポジトリの現在地
 
@@ -16,7 +16,7 @@
 - **動く状態**: `dotnet build` は成功する (警告のみ)。拡張は F5 で起動し、wrapper を stdio で spawn する。
   直近の build 確認時に `MSB3027` / `MSB3021` が出たのは、起動中のサーバ / Visual Studio が
   DLL をロックしていたため。コードのエラーではない。
-- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **348 件合格**。
+- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **368 件合格**。
   実パーサを駆動する一部のテストは `CodeEditor2VerilogPlugin` (別リポジトリ) を必要とするため、
   `.csproj` の `PluginVerilogAvailable` で存在を検出し、無い場合はそのファイルを
   `<Compile Remove>` してビルドから外す (以前は 31 件の `CS0246` でビルド自体が失敗していた)。
@@ -103,6 +103,67 @@
   (トレースが UI フリーになり、結果は両ホストが描ける行フォームになったため)。
   有効判定は `SnippetProvider.HasDataObjectAt` (ツール本体と同じ規則)。
 
+### セーブで子ノードが一瞬消える問題 (修正済み)
+
+- 症状: `// @project` で project 外 module を instance している file を
+  **Ctrl+S** すると、RTL Hierarchy の子ノードがいったん消えて戻る。
+- 原因は **2 つあり、両方直した**。
+  1. **サーバ側の空 parse 結果の窓**。`SetText` / `Rebuild` が
+     「古い parse 結果を捨ててから parse する」順序だったため、
+     その間 `_parsedDocument == null` が見えた。`HasHierarchyChildren` は
+     lock を取らずにこれを読む (安く保つため) ので子なしと答え、
+     `RegisterNameSpace` 経由の定義解決も「未宣言」を返して
+     cross-project instance が解決できなくなっていた。
+     → 古い結果は**新しい結果が入るまで残す**。clear + parse 全体を
+     `_buildLock` の中で行う (`Monitor` は再入可能なので `EnsureBuilt` を
+     内側から呼んでよい)。**「parse 結果なし」を公開しない**のが不変条件。
+  2. **クライアント側の描画順**。`send` は fire-and-forget なので、
+     `didSave` 直後の `refreshTree()` はサーバの再 parse より先に走り、
+     古い parse 結果でツリーを作り直していた。
+     → `didSave` では**描画しない**。サーバが `didSave` 後に
+     `rtl/hierarchyInvalidated` を push するので、それが順序保証になる。
+     クライアントが描画するのは「通知を送れなかった (catch)」時だけ。
+- 検証: `CrossProjectHierarchyTests` に
+  `SavingTheFile_KeepsTheCrossProjectChild` /
+  `EditingThenSaving_KeepsTheCrossProjectChild` /
+  `SavingTheFile_KeepsTheFileNodeExpandable` /
+  `ReplacingTheText_KeepsThePreviousParseResultReadable` を追加。
+  `WebviewScriptTests.DidSave_DoesNotRedrawBeforeTheServerReParsed` が
+  クライアント側の順序を固定する。
+
+### Messages は 1 カラム (確定)
+
+- 1 メッセージ = **1 行**: `マーク[行番号] メッセージ` (例 `●[12] undeclared identifier`)。
+  以前は マーク / 位置 / 本文 の 3 カラム横並びで、狭いサイドバーでは
+  本文が押し出されていた。
+- `scope == "workspace"` の時だけファイル名を出す (`●[top.sv:12] ...`)。
+  current file scope では全行同じファイルなので幅の無駄。
+- 実装は `MessageListController.BuildRow` / `BuildLine`。row は
+  `Horizontal = false` で **UiText 1 つだけ** (2 つ目を足すと 3 カラムに戻る)。
+- 旧テスト (`loc:` ノード前提) は `sev:` の行テキスト前提に更新した。
+
+### wrapper の Simulation ダミーメニュー
+
+- `SystemVerilogLanguageServerWrapper/WrapperSimulationContribution.cs`。
+- **サーバの既存 "Simulation" flyout に足す** (`MenuId.Simulation` を親に指定)。
+  同じラベルの flyout を 2 つ作らない。
+- 行: `Run Simulation` / `Create FileList` / `Show WaveView` /
+  `Open Simulation Folder` / `Terminal on Simulation Folder`
+  (id は `wrapperSimulation.*`)。`ContributedByHost = true` + `Hosts.VsCode`。
+- **Group は 20〜60**。組み込みの `Simulation Setup` が group 10 なので
+  それが先頭に残り、stub が続く。
+- **中身は空**: 各 `Invoke` は「何をするか + 対象ノード」を text で返すだけで、
+  simulator も file 操作も起動しない (`RunSimulation` / `CreateFileList` /
+  `ShowWaveView` / `OpenSimulationFolder` / `TerminalOnSimulationFolder` が
+  実装を書く場所)。`Operation` / `Message` は返さない。
+- 常に登録する (examples と違い設定で OFF にしない): wrapper 自身の機能で、
+  何も起動しない stub だから「空の設定 = 素のサーバ」を壊さない。
+- クライアント側は **`hierarchy.js` の `GENERATED_HIERARCHY_MENU_IDS` に
+  id を足す**必要がある (足さないと VS Code が command not found を出す)。
+  `package.json` は `--write-hierarchy-menu-manifest` で再生成済み。
+  **注意**: その id 配列を読むテストの regex は `[^\]]*` なので、
+  配列の**中にコメントを書くと壊れる**。コメントは配列の外に置くこと。
+
 ### クロスプロジェクトノードの見た目
 
 - `IBuildingBlockInstantiation.SourceProjectName` (parse 時に確定) と
@@ -152,7 +213,7 @@
 
 ## 未解決 / 注意が必要な点
 
-- **テストの 2 層構造**: デスクトップエディタ非依存の 348 件は常に動く。実パーサ依存の層
+- **テストの 2 層構造**: デスクトップエディタ非依存の 368 件は常に動く。実パーサ依存の層
   (`SvTestsParserTests` / `ParserBackedAdapterTests` / `VerilogTreeBuilderTests` / `SimulationSetupTests` /
   `UiControllerRoundTripTests` / `ConnectionCheckTests` ほか計 26 ファイル) は
   `CodeEditor2VerilogPlugin` が無いと **コンパイル対象から外れる**ため、
@@ -160,6 +221,10 @@
   デスクトップ側のチェックアウトと一緒に回す運用を決める必要がある。
   **`ConnectionCheckTests` はこの層**: 階層横断トレース (子モジュールの driver を
   port connection 越しに見つける) は実パーサでしか確かめられない。
+- **ビルド時のファイルロック**: wrapper を起動したまま `dotnet build` すると
+  `MSB3027` / `MSB3021` で**失敗する** (コードのエラーではない)。
+  エージェント作業時は `-p:BaseOutputPath=obj/agentbin/` を付けると
+  実行中のプロセスと衝突しない。この回避策は検証済み。
 - `RuleSetTests.IsRuleFilePath_AcceptsBothSpellings` は `#if PLUGIN_VERILOG_UNAVAILABLE` で
   実質スキップされる (対象の `IsRuleFilePath` が plugin 側にあるため)。
   `SystemVerilogCore` に移せるなら移すのが本筋。
@@ -208,3 +273,15 @@
    (c) 名前だけ一致する別 signal を誤って繋ぐ可能性 (式のテキスト一致で判定しているため)。
    (c) は `ConnectsTo` が識別子境界を見ているので実害は小さいが、
    式の構造を辿る版に置き換えられるならその方が正確。
+10. **Simulation メニューの中身**: 行と menu 配線は完成、**本体は空**。
+    `WrapperSimulationContribution` の 5 つの private メソッドが実装を書く場所。
+    実装に要る材料は既にある: ファイルリストは
+    `SystemVerilogCore.Data.SimulationSetup`、folder の reveal / terminal は
+    `ClientOperation` ではなく **client 側のコマンド**が要る (wrapper は
+    VS Code コマンドを実行できない) ので、その受け渡し方法を決める必要がある。
+11. **`SetText` / `Rebuild` の不変条件を守る**: 「parse 結果なし」を公開しない、
+    という不変条件は今後も壊しやすい。新しい reader を足す時は
+    `_parsedDocument` を直接読まず `ParsedDocument` (lock を取る) か
+    `HasHierarchyChildren` の意味を確認すること。
+12. **Messages の 1 カラム化を実機で確認する**: 自動テストは行テキストまで。
+    狭い Auxiliary Bar で折り返しが読めるかは GUI でしか分からない。

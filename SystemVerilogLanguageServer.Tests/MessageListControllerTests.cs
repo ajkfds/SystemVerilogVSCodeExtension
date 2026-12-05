@@ -53,14 +53,73 @@ public class MessageListControllerTests
         MessageListController controller = new(_ => entries);
         List<UiText> texts = Flatten(controller.Build()).OfType<UiText>().ToList();
 
-        // The locations, in the order they appear in the tree.
-        List<string> locations = texts
-            .Where(t => t.Id != null && t.Id.StartsWith("loc:"))
+        // Each row is ONE line ("<mark>[<line>] <message>"), so the order is the
+        // order of the row texts.
+        List<string> rows = texts
+            .Where(t => t.Id != null && t.Id.StartsWith("sev:"))
             .Select(t => t.Text)
             .ToList();
 
-        Assert.Equal(new[] { "a.sv:4", "b.sv:8", "b.sv:6", "a.sv:10" }, locations);
+        Assert.Equal(4, rows.Count);
+        // active scope: no file name, just the bracketed line number
+        Assert.StartsWith("\u25cf[4]", rows[0]);
+        Assert.StartsWith("\u25cf[8]", rows[1]);
+        Assert.StartsWith("\u25b2[6]", rows[2]);
+        Assert.StartsWith("\u25cb[10]", rows[3]);
     }
+
+    /// <summary>
+    /// A row is a SINGLE column: <c>mark[line] message</c>.
+    ///
+    /// <para>
+    /// The pane used to lay the mark, the location and the text out as three
+    /// columns, which in the narrow sidebar pushed the message out of view. The
+    /// desktop editor's MessageView shows one line per message, so the row is one
+    /// text node now - this pins that it stays one (a second child would be the
+    /// three-column layout coming back).
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Build_RendersEachMessageAsOneLine()
+    {
+        List<MessageListController.MessageListEntry> entries = new()
+        {
+            Entry("error", "top.sv", 11, "undeclared identifier", "E42"),
+        };
+
+        MessageListController controller = new(_ => entries);
+        List<UiNode> nodes = Flatten(controller.Build());
+
+        UiStack row = nodes.OfType<UiStack>().Single(s => s.Id == "msg:0");
+        // one column, not a horizontal row of columns
+        Assert.False(row.Horizontal);
+        UiText text = Assert.Single(row.Children.OfType<UiText>());
+
+        Assert.Equal("\u25cf[12] undeclared identifier [E42]", text.Text);
+    }
+
+    /// <summary>
+    /// The whole-workspace scope names the file, because the lines come from
+    /// several files; the current-file scope does not, because repeating the same
+    /// name on every line only costs width.
+    /// </summary>
+    [Fact]
+    public void Build_NamesTheFileOnlyInTheWorkspaceScope()
+    {
+        List<MessageListController.MessageListEntry> entries = new()
+        {
+            Entry("error", "a.sv", 3, "boom"),
+        };
+
+        MessageListController active = new(_ => entries, "active");
+        Assert.Equal("\u25cf[4] boom", RowText(active));
+
+        MessageListController workspace = new(_ => entries, "workspace");
+        Assert.Equal("\u25cf[a.sv:4] boom", RowText(workspace));
+    }
+
+    private static string RowText(MessageListController controller)
+        => Flatten(controller.Build()).OfType<UiText>().Single(t => t.Id == "sev:0").Text;
 
     /// <summary>
     /// Severity glyphs are the editor's: filled circle / triangle / square /
