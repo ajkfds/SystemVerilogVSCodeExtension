@@ -1,0 +1,143 @@
+# VS Code 拡張のアーキテクチャ
+
+対象: `RtlEditorVscodeExtension` (plain JavaScript) と、それが話す
+`SystemVerilogLanguageServer` / `SystemVerilogLanguageServerWrapper`。
+
+## 1. 実行時の形
+
+```
+VS Code
+  │  (extension host = Node)
+  ▼
+extension.js  ── LSP over stdio ──▶  SystemVerilogLanguageServerWrapper
+  │                                        │  (同一プロセス)
+  │                                        └─▶ SystemVerilogLanguageServer の LSP ループ
+  │                                                    │
+  │                                                    ▼
+  │                                            SystemVerilogCore
+  │                                          (データ + 規則 + パーサ)
+  └─ hierarchy.js / messageView.js / uiView.js / uiRenderer.js  (表示のみ)
+```
+
+拡張は **SystemVerilogCore に直接触らない**。触るのは `rtl/*` リクエスト越しだけ。
+これは「2 つのホストが同じ契約に接続する」の VS Code 側の実装であり、
+デスクトップエディタ側 (`pluginVerilog`) は別リポジトリで同じ契約に接続する。
+
+## 2. ファイル分割と責務
+
+| ファイル | 責務 |
+|---|---|
+| `extension.js` | activate / トランスポート / LSP クライアント / semantic token / スニペット / ツールメニュー / auto-connect / ログとクラッシュログ |
+| `hierarchy.js` | RTL Hierarchy の `TreeDataProvider`、ノードメニュー、`ClientOperation` の実行 |
+| `messageView.js` | Messages ペイン (`rtl/ui/open` の `kind: "messages"` を描画) |
+| `uiView.js` | サーバ記述フォームの webview ホスト (open / event / close) |
+| `uiRenderer.js` | `UiNode` ツリーを DOM にするレンダラ (語彙は stack / text / button / divider のみ) |
+
+**壊れたら切り離す**: `hierarchy.js` / `messageView.js` / `uiView.js` は
+`extension.js` の冒頭で `try { require(...) } catch` している。
+これは 1 つのペインの構文エラーで拡張全体が「failed to activate」になり、
+ホバーも補完もツリーも全部止まるのを避けるため。失敗理由はクラッシュログに残る。
+
+## 3. トランスポート
+
+| モード | いつ | 動き |
+|---|---|---|
+| stdio (既定) | 通常の利用 / パッケージ済み `.vsix` | 拡張がバンドル済み wrapper を spawn する |
+| TCP | デバッグ時のみ | `SVLSP_SERVER_PORT` が設定されていると、拡張は spawn せず**接続**する |
+
+- TCP モードは C# 側をデバッガで起動しておくためのもの (`.vscode/launch.json` の compound)。
+- 接続は **20 秒**リトライし、失敗すると stdio の spawn にフォールバックする。
+  フォールバックすると C# ブレークポイントは効かない (publish 済みバイナリが動くため)。
+  上限は `SVLSP_SERVER_CONNECT_TIMEOUT_MS` で変更できる。
+- サーバ探索順: `process.platform` に合うフォルダ (`server/` か `server-linux-x64/`) → もう一方
+  → 開発レイアウトの `publish/` → `systemverilogLsp.serverPath` の設定値。
+- 非 Windows では spawn 前に `chmod +x` する。Windows からのクロス publish は
+  POSIX の実行ビットを付けられず、zip / `.vsix` も保存しないため。
+
+## 4. RTL Hierarchy のデータの流れ
+
+```
+TreeItem を展開
+   │
+   ▼
+rtl/hierarchy { expandToken }        ← トップは token 無し
+   │
+   ▼  サーバが 1 階層だけ返す (子ノードには次の expandToken が付く)
+   ▼
+TreeItem を作る (label / iconPath / contextValue / collapsibleState)
+```
+
+- **遅延取得**: 展開したノードごとに 1 リクエスト。大きなプロジェクトでも
+  トップレベルは即答する。
+- **クライアントはパスも index も組み立てない**。`expandToken` はサーバが発行した
+  opaque な値をそのまま返すだけ。これが「クライアントに知識を置かない」の実装。
+- **クリックで再パース**: ノードを開くと `rtl/reparse` を投げる
+  (インスタンスノードは `instancePathSegments` を付けるので parameter override が効く)。
+- **自動更新**: サーバが `rtl/hierarchyInvalidated` を push する。データ層の
+  `PresentationChanged` が起点なので、バックグラウンドのパースが終わればツリーが自然に更新される。
+  クライアント側に「N 秒後に再試行」のようなタイマは無い (以前あったが削除された)。
+
+## 5. メニュー (なぜ生成が必要か)
+
+VS Code は `contributes.commands` / `contributes.submenus` / `contributes.menus` を
+**拡張ロード時に一度だけ**読み、**実行時にメニュー行を足す API を持たない**
+(`registerCommand` は実装を渡すだけ)。
+
+したがって C# で定義した行は、`package.json` に**あらかじめ書かれている**場合しか出ない。
+`SystemVerilogCore.Menus.HierarchyMenuCatalog` が唯一の定義で、
+`HierarchyMenuManifest` が `package.json` へ直接差し込む:
+
+```bash
+cd RtlEditorVscodeExtension
+npm run generate-menu     # package.json + バッジアイコンを書き換える
+npm run check-menu        # 古ければ exit 1
+```
+
+生成器は **wrapper** を実行する。wrapper は `wrapper.settings.yaml` を知っているので、
+設定ファイルが足した行も `package.json` に入る (素の server では入らない)。
+
+**入れ子に注意**: サブメニューを開く行は `view/item/context` に属するが、
+その**子**は `contributes.menus["<submenu id>"]` に属する。子を `view/item/context` に
+書くと、ツリーの文脈メニューに普通の行として並ぶ (「Add がフラットになる」症状)。
+
+## 6. サーバ記述 UI (`rtl/ui/*`)
+
+webview は別プロセスなので C# オブジェクトを渡せない。代わりにサーバが **UI ツリー**を返す。
+
+| 要素 | 意味 |
+|---|---|
+| `UiStack` | 唯一のレイアウト原始 (フォームは stack の stack) |
+| `UiText` | テキスト。**マークアップではない** (ホストがエスケープする) |
+| `UiButton` | 押しボタン。`enabled` で無効化 |
+| `UiDivider` | 区切り線 |
+
+- `style` / `state` は**セマンティック** (`Primary` / `Danger` / `Muted` / `Accepted` / `Rejected` ...)。
+  生の CSS を送るとテーマ追従が壊れ、データ層にマークアップが漏れる。
+- 操作は `UiEvent` (node id + kind) として戻り、サーバが**新しいツリー**を返す。
+  「どの行が kept か」「accept とは何か」の判断はサーバ側 (`AutoConnectFormController`) にだけある。
+- 語彙を増やすと**全ホストで実装が必要**になる。4 種類で表せないものは
+  サーバ記述フォームにしない。
+
+## 7. 生成物 (手で編集しない)
+
+| 生成物 | 生成元 | コマンド |
+|---|---|---|
+| `package.json` のメニュー部分 | `HierarchyMenuCatalog` | `npm run generate-menu` |
+| `icons/<icon>-<badge>.svg` | `BadgeIconGenerator` | `npm run generate-icons` |
+| `syntaxes/systemverilog.tmLanguage.json` | `VerilogColorPalette` + `HoverGrammar` | `npm run generate-hover-grammar` |
+
+ホバーのコードブロックだけは TextMate 文法で色を付ける必要がある
+(VS Code の markdown サニタイザが `style` / `class` を落とすため)。
+その文法を C# のパレットから生成することで、エディタのマウスオーバー表示と色がずれない。
+
+`npm run vsix` は生成 → サーバのバンドル → `--selftest` → パッケージ、の順に実行する。
+途中で止まるので、古い生成物を積んだ `.vsix` は作られない。
+
+## 8. 守るべきこと
+
+- **拡張側に判断を足さない。** ラベル・並び順・可否・"accept" の意味はサーバが決める。
+  拡張は「描く」と「入力を返す」だけ。
+- **サーバにファイルを書かせない。** サーバは `ClientOperation` を返し、実行は拡張が
+  `vscode.workspace.fs` で行う (remote / virtual FS を壊さない)。
+- **サーバにマークアップを送らせない。** `UiNode` はセマンティックなスタイルだけを持つ。
+- **生成物を手で直さない。** 直しても次の生成で消える。

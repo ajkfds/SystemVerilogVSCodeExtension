@@ -1,0 +1,24 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            // The WRAPPER is the build target: it is the binary the extension
+            // spawns, and building it builds the server it references. Building
+            // only the server here would leave the debug session running a stale
+            // wrapper, i.e. the breakpoints would not match the source.
+            "label": "build-server",
+            "type": "shell",
+            "command": "dotnet",
+            "args": [
+                "build",
+                "${workspaceFolder}/SystemVerilogLanguageServerWrapper/SystemVerilogLanguageServerWrapper.csproj",
+                "-clp:ErrorsOnly"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}/SystemVerilogLanguageServerWrapper"
+            },
+            "problemMatcher": "$msCompile",
+            "group": "build"
+        }
+    ]
+}

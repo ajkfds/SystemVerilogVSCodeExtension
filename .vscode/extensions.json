@@ -1,0 +1,10 @@
+{
+    // The "Launch: SystemVerilog Language Server (C#)" configuration uses
+    // type "coreclr", which only exists once a C# debugger extension is
+    // installed. Without it the compound launch cannot start the server, so
+    // C# breakpoints never bind and the extension host falls back to spawning
+    // the bundled server (a published DLL, not the Debug build).
+    "recommendations": [
+        "ms-dotnettools.csharp"
+    ]
+}

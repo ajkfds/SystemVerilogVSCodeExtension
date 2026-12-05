@@ -1,0 +1,50 @@
+{
+	"folders": [
+		{
+			// The folder needs an explicit name: in a .code-workspace file the
+			// plain ${workspaceFolder} variable cannot be resolved (a workspace
+			// may contain several folders), so the tasks defined below must use
+			// ${workspaceFolder:SystemVerilogLanguageServerWrapper} instead.
+			"name": "SystemVerilogLanguageServerWrapper",
+			"path": "."
+		}
+	],
+	"settings": {},
+	// Debug configurations are NOT duplicated here. They live in one place:
+	//
+	//   <repo>/.vscode/launch.json
+	//
+	// VS Code reads that file when this workspace is open, so F5 offers the same
+	// three scenarios: "Run Extension", the "Extension + Language Server"
+	// compound, and "Run Extension (connect to C# server :9250)".
+	//
+	// The release check (launch the extension with no debug transport, the way
+	// an installed .vsix runs) lives with the extension:
+	//
+	//   RtlEditorVscodeExtension/.vscode/launch.json
+	//
+	// A copy here was removed because keeping three copies of the same
+	// configurations is how the port and the binary path drift apart.
+	"tasks": {
+		"version": "2.0.0",
+		"tasks": [
+			{
+				// The WRAPPER is the build target: it is the binary the extension
+				// spawns, and building it builds the server it references.
+				"label": "build-server",
+				"type": "shell",
+				"command": "dotnet",
+				"args": [
+					"build",
+					"${workspaceFolder:SystemVerilogLanguageServerWrapper}/SystemVerilogLanguageServerWrapper/SystemVerilogLanguageServerWrapper.csproj",
+					"-clp:ErrorsOnly"
+				],
+				"options": {
+					"cwd": "${workspaceFolder:SystemVerilogLanguageServerWrapper}/SystemVerilogLanguageServerWrapper"
+				},
+				"problemMatcher": "$msCompile",
+				"group": "build"
+			}
+		]
+	}
+}
