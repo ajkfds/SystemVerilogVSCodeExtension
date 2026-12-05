@@ -7,3 +7,6 @@
 [submodule "RtlEditorVscodeExtension"]
 	path = RtlEditorVscodeExtension
 	url = https://github.com/ajkfds/RtlEditorVscodeExtension.git
+[submodule "SystemVerilogLanguageServerWrapper"]
+	path = SystemVerilogLanguageServerWrapper
+	url = https://github.com/ajkfds/SystemVerilogLanguageServerWrapper.git
