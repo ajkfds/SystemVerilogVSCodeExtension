@@ -1,0 +1,589 @@
+using System.Text;
+using System.Text.Json;
+using SystemVerilogCore;
+using SystemVerilogCore.Documents;
+using SystemVerilogLanguageServer.Server;
+
+namespace SystemVerilogLanguageServer.Tests;
+
+/// <summary>
+/// End-to-end tests that drive <see cref="LspHandler"/> through the same
+/// JSON message shapes the language client uses. The tests use the
+/// in-memory core; the parser-backed adapter is covered separately by
+/// the editor's own test suite.
+/// </summary>
+public class LspHandlerEndToEndTests
+{
+    [Fact]
+    public void DidOpen_RegistersFile()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        string didOpen = SerializeParams(new
+        {
+            textDocument = new
+            {
+                uri = "file:///test.sv",
+                languageId = "systemverilog",
+                version = 1,
+                text = "module foo; endmodule"
+            }
+        });
+        using JsonDocument doc = JsonDocument.Parse(didOpen);
+        bool handled = handler.TryHandleNotification("textDocument/didOpen", doc.RootElement, default);
+
+        Assert.True(handled);
+        ISystemVerilogProject project = core.GetOrCreateProjectPublic("default");
+        ISystemVerilogFile? file = project.FindFile("file:///test.sv");
+        Assert.NotNull(file);
+        Assert.Equal("module foo; endmodule", file!.CodeDocument.GetText());
+    }
+
+    [Fact]
+    public void DidOpen_ThenDidChange_UpdatesText()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///test.sv", text = "old" }
+        });
+
+        SendNotification(handler, "textDocument/didChange", new
+        {
+            textDocument = new { uri = "file:///test.sv", version = 2 },
+            contentChanges = new[] { new { text = "new content" } }
+        });
+
+        ISystemVerilogProject project = core.GetOrCreateProjectPublic("default");
+        ISystemVerilogFile file = project.FindFile("file:///test.sv")!;
+        Assert.Equal("new content", file.CodeDocument.GetText());
+    }
+
+    [Fact]
+    public void DidClose_RemovesFile()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///test.sv", text = "module m; endmodule" }
+        });
+        Assert.NotNull(core.GetOrCreateProjectPublic("default").FindFile("file:///test.sv"));
+
+        SendNotification(handler, "textDocument/didClose", new
+        {
+            textDocument = new { uri = "file:///test.sv" }
+        });
+        Assert.Null(core.GetOrCreateProjectPublic("default").FindFile("file:///test.sv"));
+    }
+
+    [Fact]
+    public void Definition_AfterDidOpen_ReturnsRegisteredSymbol()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        // Pre-register a symbol at offset 7 (the 'm' in 'module bar').
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///foo.sv", text = "module bar; endmodule" }
+        });
+        ISystemVerilogProject project = core.GetOrCreateProjectPublic("default");
+        InMemoryFile file = (InMemoryFile)project.FindFile("file:///foo.sv")!;
+        file.AddSymbol(new DefinitionTestSymbol("bar", SystemVerilogNamedElementKind.Module, new SystemVerilogRange(7, 3)));
+
+        // Build a textDocument/definition request.
+        object? result = SendRequest(handler, "textDocument/definition", new
+        {
+            textDocument = new { uri = "file:///foo.sv" },
+            position = new { line = 0, character = 7 }
+        });
+
+        Assert.NotNull(result);
+        Location[]? locations = result as Location[];
+        Assert.NotNull(locations);
+        Assert.Single(locations!);
+        Assert.Equal("file:///foo.sv", locations![0].Uri);
+        Assert.Equal(0, locations[0].Range.Start.Line);
+        Assert.Equal(7, locations[0].Range.Start.Character);
+        Assert.Equal(0, locations[0].Range.End.Line);
+        Assert.Equal(10, locations[0].Range.End.Character);
+    }
+
+    [Fact]
+    public void DocumentSymbol_ReturnsRootNamespace()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///foo.sv", text = "module bar; endmodule" }
+        });
+
+        object? result = SendRequest(handler, "textDocument/documentSymbol", new
+        {
+            textDocument = new { uri = "file:///foo.sv" }
+        });
+
+        Assert.NotNull(result);
+        System.Collections.IList? list = result as System.Collections.IList;
+        Assert.NotNull(list);
+        Assert.Single(list!);
+    }
+
+    [Fact]
+    public void DocumentSymbol_WithBuildingBlock_ListsModuleAsChild()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///foo.sv", text = "module bar; endmodule" }
+        });
+        ISystemVerilogProject project = core.GetOrCreateProjectPublic("default");
+        InMemoryFile file = (InMemoryFile)project.FindFile("file:///foo.sv")!;
+        file.AddBuildingBlock(new InMemoryBuildingBlock(
+            "bar", SystemVerilogBuildingBlockKind.Module, new SystemVerilogRange(7, 3), file));
+
+        object? result = SendRequest(handler, "textDocument/documentSymbol", new
+        {
+            textDocument = new { uri = "file:///foo.sv" }
+        });
+
+        DocumentSymbol? root = SingleRoot(result);
+        Assert.Equal("$root", root.Name);
+        Assert.NotNull(root.Children);
+        Assert.Single(root.Children!);
+        Assert.Equal("bar", root.Children![0].Name);
+        Assert.Equal(SymbolKind.Module, root.Children[0].Kind);
+    }
+
+    [Fact]
+    public void DocumentSymbol_WithMember_ListsMemberAsChild()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///pkg.sv", text = "package pkg; endpackage" }
+        });
+        ISystemVerilogProject project = core.GetOrCreateProjectPublic("default");
+        InMemoryFile file = (InMemoryFile)project.FindFile("file:///pkg.sv")!;
+        InMemoryBuildingBlock pkgBlock = new InMemoryBuildingBlock(
+            "pkg", SystemVerilogBuildingBlockKind.Package, new SystemVerilogRange(8, 3), file);
+        file.AddBuildingBlock(pkgBlock);
+        pkgBlock.AddMember(new DefinitionTestSymbol(
+            "MY_CONST", SystemVerilogNamedElementKind.Parameter, new SystemVerilogRange(20, 8)));
+
+        object? result = SendRequest(handler, "textDocument/documentSymbol", new
+        {
+            textDocument = new { uri = "file:///pkg.sv" }
+        });
+
+        DocumentSymbol? root = SingleRoot(result);
+        Assert.NotNull(root.Children);
+        DocumentSymbol? pkg = Assert.Single(root.Children!);
+        Assert.Equal("pkg", pkg.Name);
+        Assert.Equal(SymbolKind.Package, pkg.Kind);
+        Assert.NotNull(pkg.Children);
+        DocumentSymbol? constant = Assert.Single(pkg.Children!);
+        Assert.Equal("MY_CONST", constant.Name);
+        Assert.Equal(SymbolKind.Constant, constant.Kind);
+    }
+
+    [Fact]
+    public void DocumentSymbol_WithoutBlocks_OmitsChildren()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///empty.sv", text = "// nothing here" }
+        });
+
+        object? result = SendRequest(handler, "textDocument/documentSymbol", new
+        {
+            textDocument = new { uri = "file:///empty.sv" }
+        });
+
+        DocumentSymbol? root = SingleRoot(result);
+        Assert.Null(root.Children);
+    }
+
+    private static DocumentSymbol SingleRoot(object? result)
+    {
+        System.Collections.IList? list = result as System.Collections.IList;
+        Assert.NotNull(list);
+        DocumentSymbol? root = list![0] as DocumentSymbol;
+        Assert.NotNull(root);
+        return root!;
+    }
+
+    /// <summary>
+    /// In-memory building block used by the documentSymbol tests. Carries
+    /// its own member list so the documentSymbol provider can flatten it
+    /// into the LSP hierarchy.
+    /// </summary>
+    private sealed class InMemoryBuildingBlock : ISystemVerilogBuildingBlock
+    {
+        private readonly List<ISystemVerilogNamedElement> _members = new();
+
+        public InMemoryBuildingBlock(
+            string name,
+            SystemVerilogBuildingBlockKind kind,
+            SystemVerilogRange range,
+            ISystemVerilogFile file)
+        {
+            Name = name;
+            Kind = kind;
+            DefinitionRange = range;
+            File = file;
+        }
+
+        public string Name { get; }
+        public SystemVerilogBuildingBlockKind Kind { get; }
+        public SystemVerilogRange? DefinitionRange { get; }
+        public ISystemVerilogFile? File { get; }
+        public ISystemVerilogBuildingBlock? Owner => null;
+        public IReadOnlyDictionary<string, ISystemVerilogBuildingBlock> BuildingBlocks =>
+            new Dictionary<string, ISystemVerilogBuildingBlock>();
+        public IReadOnlyList<ISystemVerilogNamedElement> Members => _members;
+        public IReadOnlyList<ISystemVerilogAutocompleteItem> AutocompleteItems { get; }
+            = System.Array.Empty<ISystemVerilogAutocompleteItem>();
+        public void AddMember(ISystemVerilogNamedElement member) => _members.Add(member);
+        SystemVerilogNamedElementKind ISystemVerilogNamedElement.Kind => SystemVerilogNamedElementKind.Unknown;
+    }
+
+    [Fact]
+    public void Hover_ReturnsMarkdownWithDefinition()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///foo.sv", text = "module bar; endmodule" }
+        });
+        ISystemVerilogProject project = core.GetOrCreateProjectPublic("default");
+        InMemoryFile file = (InMemoryFile)project.FindFile("file:///foo.sv")!;
+        file.AddSymbol(new DefinitionTestSymbol("bar", SystemVerilogNamedElementKind.Module, new SystemVerilogRange(7, 3)));
+
+        object? result = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///foo.sv" },
+            position = new { line = 0, character = 7 }
+        });
+
+        Hover? hover = result as Hover;
+        Assert.NotNull(hover);
+        Assert.Equal("markdown", hover!.Contents.Kind);
+        Assert.Contains("module bar", hover.Contents.Value);
+    }
+
+    /// <summary>
+    /// The hover response must include the parser-side detail (data type, bit
+    /// width, value, port list), not just the name and the definition path.
+    ///
+    /// <para>
+    /// The editor's mouse-over hint renders the element's label, which shows
+    /// this information; the language server has to state it as text. Before
+    /// this, the response was only "```systemverilog\n&lt;name&gt;\n```" plus
+    /// "_Defined in: ..._", i.e. the user saw the identifier and the file but
+    /// no type or width.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Hover_IncludesParserDetail()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        string text =
+            "module leaf #(parameter int W = 8) (input logic [W-1:0] DATA_I, output logic [W-1:0] DATA_O);\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  logic [7:0] aaaa;\n"
+            + "  leaf #(.W(8)) u_leaf (.DATA_I(aaaa), .DATA_O());\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///detail.sv", text }
+        });
+
+        // the local variable: type + bit width
+        int variableIndex = text.IndexOf("aaaa", StringComparison.Ordinal);
+        Hover? variableHover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///detail.sv" },
+            position = PositionAt(text, variableIndex),
+        }) as Hover;
+        Assert.NotNull(variableHover);
+        Assert.Contains("type: logic [7:0]", variableHover!.Contents.Value);
+        Assert.Contains("bit width: 8", variableHover.Contents.Value);
+
+        // the parameter: type + value
+        int parameterIndex = text.IndexOf("W = 8", StringComparison.Ordinal);
+        Hover? parameterHover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///detail.sv" },
+            position = PositionAt(text, parameterIndex),
+        }) as Hover;
+        Assert.NotNull(parameterHover);
+        Assert.Contains("value: 8", parameterHover!.Contents.Value);
+
+        // the module: its port list
+        int moduleIndex = text.IndexOf("leaf #(", StringComparison.Ordinal);
+        Hover? moduleHover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///detail.sv" },
+            position = PositionAt(text, moduleIndex),
+        }) as Hover;
+        Assert.NotNull(moduleHover);
+        Assert.Contains("ports: ", moduleHover!.Contents.Value);
+        Assert.Contains("DATA_I", moduleHover.Contents.Value);
+    }
+
+    /// <summary>
+    /// The hover signature must be a fenced code block in the extension's
+    /// hover grammar, and it must carry the parser's own label.
+    ///
+    /// <para>
+    /// A hover cannot be coloured any other way: VS Code's markdown sanitizer
+    /// keeps only href/target/src/alt/title/for/name/role/tabindex/x-dispatch/
+    /// required/checked/placeholder/type/start/width/height/align, so a
+    /// <c>style</c> or <c>class</c> attribute is dropped and the only channel
+    /// is a fence tokenised by a TextMate grammar. Rendering the parser label
+    /// (not a re-worded description) is what makes the VS Code hover match the
+    /// editor's mouse-over hint - before this the block was the bare name, so
+    /// nothing in it could be coloured.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Hover_SignatureIsAColouredFenceOfTheParserLabel()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        string text =
+            "module top;\n"
+            + "  logic [7:0] data_bus;   // bus\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///fence.sv", text }
+        });
+
+        int index = text.IndexOf("data_bus", StringComparison.Ordinal);
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///fence.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        string value = hover!.Contents.Value;
+        // The fence language must be the one the extension contributes a
+        // grammar for; "systemverilog" would be tokenised by the editor
+        // grammar instead (or not at all), so the colours would drift.
+        Assert.Contains("```systemverilog-hover", value);
+        // The label itself: type keyword, packed range, name.
+        Assert.Contains("logic", value);
+        Assert.Contains("[7:0]", value);
+        Assert.Contains("data_bus", value);
+    }
+
+    /// <summary>
+    /// A building block has no parser label, but its hover must still use the
+    /// same fence so it is coloured like every other hover.
+    /// </summary>
+    [Fact]
+    public void Hover_BuildingBlock_UsesTheSameFence()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        string text = "module leaf;\nendmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///block.sv", text }
+        });
+
+        int index = text.IndexOf("leaf", StringComparison.Ordinal);
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///block.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        Assert.Contains("```systemverilog-hover", hover!.Contents.Value);
+        Assert.Contains("module leaf", hover.Contents.Value);
+    }
+
+    /// <summary>
+    /// The label's comment annotation lines (`@sync clk`) must reach the hover:
+    /// the editor paints them with a distinct colour, so dropping them would
+    /// lose information the desktop hint shows.
+    /// </summary>
+    /// <remarks>
+    /// The clock has to be declared: the parser only records the domain when
+    /// the annotated signal resolves, so an undeclared clock yields no
+    /// annotation line at all (verified - the editor's hint behaves the same).
+    /// </remarks>
+    [Fact]
+    public void Hover_KeepsTheLabelAnnotationLines()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        string text =
+            "module top;\n"
+            + "  logic clk;\n"
+            + "  logic [7:0] sync_var; // @sync:clk\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///sync.sv", text }
+        });
+
+        int index = text.IndexOf("sync_var", StringComparison.Ordinal);
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///sync.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        Assert.Contains("@sync", hover!.Contents.Value);
+    }
+
+    /// <summary>Converts a document offset into an LSP position.</summary>
+    private static object PositionAt(string text, int index)
+    {
+        int line = 0;
+        int lineStart = 0;
+        for (int i = 0; i < index && i < text.Length; i++)
+        {
+            if (text[i] == '\n')
+            {
+                line++;
+                lineStart = i + 1;
+            }
+        }
+        return new { line, character = index - lineStart };
+    }
+
+    [Fact]
+    public void Hover_OffSymbol_ReturnsNull()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///foo.sv", text = "module bar; endmodule" }
+        });
+
+        object? result = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///foo.sv" },
+            position = new { line = 0, character = 0 }
+        });
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void MultipleFiles_ProjectEnumerateAll()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///a.sv", text = "// a" }
+        });
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///b.sv", text = "// b" }
+        });
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///c.sv", text = "// c" }
+        });
+
+        ISystemVerilogProject project = core.GetOrCreateProjectPublic("default");
+        Assert.Equal(3, project.Files.Count);
+    }
+
+    [Fact]
+    public void Reopen_OverwritesText()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///a.sv", text = "old" }
+        });
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///a.sv", text = "new" }
+        });
+
+        ISystemVerilogProject project = core.GetOrCreateProjectPublic("default");
+        ISystemVerilogFile file = project.FindFile("file:///a.sv")!;
+        Assert.Equal("new", file.CodeDocument.GetText());
+    }
+
+    [Fact]
+    public void SymbolKind_SerializesCorrectly()
+    {
+        // Cross-check that the JSON shape we expect from the LSP client
+        // matches what the server emits. The numbers are defined by the
+        // LSP spec.
+        Assert.Equal(2, (int)SymbolKind.Module);
+        Assert.Equal(3, (int)SymbolKind.Namespace);
+        Assert.Equal(7, (int)SymbolKind.Property);
+    }
+
+    /// <summary>
+    /// Sends an LSP notification (no response) by JSON-round-tripping
+    /// the parameter shape the client would send.
+    /// </summary>
+    private static void SendNotification(LspHandler handler, string method, object parameters)
+    {
+        string json = SerializeParams(parameters);
+        using JsonDocument doc = JsonDocument.Parse(json);
+        bool handled = handler.TryHandleNotification(method, doc.RootElement, default);
+        Assert.True(handled, $"notification {method} was not handled");
+    }
+
+    /// <summary>
+    /// Sends an LSP request and returns the result the handler produced.
+    /// </summary>
+    private static object? SendRequest(LspHandler handler, string method, object parameters)
+    {
+        string json = SerializeParams(parameters);
+        using JsonDocument doc = JsonDocument.Parse(json);
+        bool handled = handler.TryHandleRequest(method, doc.RootElement, default, out object? result);
+        Assert.True(handled, $"request {method} was not handled");
+        return result;
+    }
+
+    private static string SerializeParams(object value)
+    {
+        return JsonSerializer.Serialize(value, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
+    }
+
+    private sealed class DefinitionTestSymbol : ISystemVerilogNamedElement
+    {
+        public DefinitionTestSymbol(string name, SystemVerilogNamedElementKind kind, SystemVerilogRange range)
+        {
+            Name = name;
+            Kind = kind;
+            DefinitionRange = range;
+        }
+
+        public string Name { get; }
+        public SystemVerilogNamedElementKind Kind { get; }
+        public SystemVerilogRange? DefinitionRange { get; }
+        public ISystemVerilogBuildingBlock? Owner => null;
+        public ISystemVerilogFile? File => null;
+    }
+}

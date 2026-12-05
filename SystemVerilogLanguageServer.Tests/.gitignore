@@ -1,0 +1,12 @@
+bin/
+obj/
+
+# Test run artefacts. `dotnet test` writes a timestamped .trx plus, on a hang,
+# a multi-hundred-MB hang dump. Neither belongs in the repository: the trx is
+# regenerated on every run and the dump is only useful on the machine that
+# produced it.
+TestResults/
+*.trx
+*.dmp
+*.coverage
+*.coveragexml

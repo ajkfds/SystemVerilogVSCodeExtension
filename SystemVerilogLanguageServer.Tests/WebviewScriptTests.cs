@@ -1,0 +1,465 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Xunit;
+
+namespace SystemVerilogLanguageServer.Tests;
+
+/// <summary>
+/// Static checks for the webview scripts.
+///
+/// <c>node --check</c> is not available in this environment, so the scripts are
+/// validated structurally instead: balanced brackets (regex literals and
+/// template literals accounted for), no leftover references to removed modules,
+/// and the vocabulary in <c>uiRenderer.js</c> matching
+/// <see cref="SystemVerilogCore.Ui"/>.
+///
+/// These are cheap and catch the mistakes that actually happen: an unbalanced
+/// brace after an edit, or a rename that missed one call site. Both make the
+/// whole extension fail to activate.
+/// </summary>
+public class WebviewScriptTests
+{
+    private static string ExtensionRoot()
+    {
+        // Walk up from the test binary until the extension folder is found.
+        string? dir = AppContext.BaseDirectory;
+        for (int i = 0; i < 8 && dir != null; i++)
+        {
+            string candidate = Path.Combine(dir, "RtlEditorVscodeExtension");
+            if (Directory.Exists(candidate)) return candidate;
+            string local = Path.Combine(dir, "uiRenderer.js");
+            if (File.Exists(local)) return dir;
+            dir = Path.GetDirectoryName(dir);
+        }
+        // Fall back to the repository layout relative to the test project.
+        string fallback = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "RtlEditorVscodeExtension"));
+        return fallback;
+    }
+
+    private static string ReadScript(string name)
+    {
+        string path = Path.Combine(ExtensionRoot(), name);
+        Assert.True(File.Exists(path), "missing script: " + path);
+        return File.ReadAllText(path);
+    }
+
+    /// <summary>
+    /// Every script must have balanced brackets. An unbalanced brace is the most
+    /// common edit mistake and it prevents the extension from activating at all.
+    /// </summary>
+    [Theory]
+    [InlineData("extension.js")]
+    [InlineData("hierarchy.js")]
+    [InlineData("uiView.js")]
+    [InlineData("uiRenderer.js")]
+    [InlineData("messageView.js")]
+    public void Scripts_HaveBalancedBrackets(string name)
+    {
+        string text = ReadScript(name);
+        (int braces, int parens, int brackets) = CountBrackets(text);
+
+        Assert.True(braces == 0, name + ": unbalanced braces (" + braces + ")");
+        Assert.True(parens == 0, name + ": unbalanced parentheses (" + parens + ")");
+        Assert.True(brackets == 0, name + ": unbalanced square brackets (" + brackets + ")");
+    }
+
+    /// <summary>
+    /// The removed module must not be referenced anywhere: a stale
+    /// <c>require('./autoConnectView')</c> would throw during activation.
+    /// </summary>
+    [Theory]
+    [InlineData("extension.js")]
+    [InlineData("messageView.js")]
+    [InlineData("uiView.js")]
+    public void Scripts_DoNotReferenceTheRemovedAutoConnectView(string name)
+    {
+        string text = ReadScript(name);
+        Assert.DoesNotContain("autoConnectView", text);
+    }
+
+    /// <summary>
+    /// The renderer must build DOM safely: <c>innerHTML</c> would let a port name
+    /// or a parser message inject markup.
+    /// </summary>
+    [Fact]
+    public void Renderer_BuildsDomWithoutInnerHtml()
+    {
+        // Only real assignments matter; the header comment mentions innerHTML
+        // precisely to explain why it is not used.
+        string text = StripComments(ReadScript("uiRenderer.js"));
+        Assert.DoesNotContain("innerHTML", text);
+        Assert.Contains("createElement", text);
+        Assert.Contains("textContent", text);
+    }
+
+    /// <summary>
+    /// The renderer's vocabulary must match <see cref="SystemVerilogCore.Ui"/>:
+    /// a node type the client does not know renders as nothing, so a mismatch
+    /// silently empties the form.
+    /// </summary>
+    [Fact]
+    public void Renderer_KnowsEveryUiNodeType()
+    {
+        string text = ReadScript("uiRenderer.js");
+
+        foreach (string nodeType in new[] { "stack", "text", "button", "divider" })
+        {
+            Assert.Contains("case '" + nodeType + "'", text);
+        }
+    }
+
+    /// <summary>
+    /// The style / state names the server serialises must be the ones the
+    /// renderer's CSS keys on. The converter emits camelCase, and the CSS uses
+    /// kebab-case class suffixes, so both spellings are checked.
+    /// </summary>
+    [Fact]
+    public void Renderer_KnowsEveryUiStateAndStyle()
+    {
+        string text = ReadScript("uiRenderer.js");
+
+        foreach (string state in Enum.GetNames<SystemVerilogCore.Ui.UiState>())
+        {
+            if (state == "None") continue;
+            string kebab = char.ToLowerInvariant(state[0]) + state.Substring(1);
+            Assert.Contains("state-" + kebab, text);
+        }
+
+        Assert.Contains("'muted'", text);
+        Assert.Contains("'selected'", text);
+        Assert.Contains("'primary'", text);
+    }
+
+    /// <summary>
+    /// The UI scripts must not contain the domain rules that moved to C#: their
+    /// reappearance would mean the duplication came back.
+    /// </summary>
+    [Fact]
+    public void UiScripts_ContainNoDomainRules()
+    {
+        foreach (string name in new[] { "uiView.js", "messageView.js" })
+        {
+            string text = ReadScript(name);
+            // Candidate selection, row states and the accept/reject model are
+            // server-side now.
+            Assert.DoesNotContain("candidates[0]", text);
+            Assert.DoesNotContain("keepsExisting", text);
+            Assert.DoesNotContain("stateOf", text);
+            Assert.DoesNotContain("results[", text);
+        }
+    }
+
+    /// <summary>
+    /// Both webviews must render through the shared renderer: two independent
+    /// implementations is exactly the duplication this refactor removed.
+    /// </summary>
+    [Theory]
+    [InlineData("uiView.js")]
+    [InlineData("messageView.js")]
+    public void Webviews_UseTheSharedRenderer(string name)
+    {
+        string text = ReadScript(name);
+        Assert.Contains("require('./uiRenderer')", text);
+        Assert.Contains("uiRenderer.buildDocument", text);
+    }
+
+    /// <summary>
+    /// The Messages container must be contributed under a key VS Code accepts.
+    ///
+    /// <para>
+    /// The manifest key for the right-hand side bar is
+    /// <c>viewsContainers.secondarySidebar</c>. The internal part id is still
+    /// <c>workbench.parts.auxiliarybar</c>, so "auxiliarybar" reads as correct,
+    /// but the schema is <c>additionalProperties: false</c> and the parser's
+    /// switch only handles <c>activitybar</c> / <c>panel</c> /
+    /// <c>secondarySidebar</c>. A wrong key is dropped silently and the view
+    /// falls back to the Explorer with
+    /// <c>View container '...' does not exist ...</c>.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void PackageJson_ContributesTheMessagesContainerToTheSecondarySideBar()
+    {
+        string text = ReadScript("package.json");
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(text);
+        System.Text.Json.JsonElement contributes = doc.RootElement.GetProperty("contributes");
+        System.Text.Json.JsonElement containers = contributes.GetProperty("viewsContainers");
+
+        // Only the three keys VS Code parses; a fourth would be ignored.
+        List<string> keys = new();
+        foreach (System.Text.Json.JsonProperty property in containers.EnumerateObject())
+        {
+            keys.Add(property.Name);
+        }
+        Assert.Equal(new[] { "secondarySidebar" }, keys);
+        Assert.DoesNotContain("auxiliarybar", keys);
+
+        // The container id must be what the views block and the activation event
+        // refer to, otherwise the view lands in the Explorer.
+        System.Text.Json.JsonElement container = containers.GetProperty("secondarySidebar")[0];
+        string containerId = container.GetProperty("id").GetString()!;
+        Assert.Matches("^[a-zA-Z0-9_-]+$", containerId);
+        Assert.True(contributes.GetProperty("views").TryGetProperty(containerId, out _),
+            "views must register under the container id: " + containerId);
+        Assert.Equal("icons/systemverilog-document.svg", container.GetProperty("icon").GetString());
+    }
+
+    /// <summary>
+    /// Notifications must go through <c>send</c>: <c>RawLspClient</c> has no
+    /// <c>notify</c>, and calling it threw a TypeError that surfaced as
+    /// "opening the form failed" (the session was created before the throw).
+    /// </summary>
+    [Theory]
+    [InlineData("uiView.js")]
+    [InlineData("messageView.js")]
+    public void Webviews_UseTheClientSendApiForNotifications(string name)
+    {
+        string text = StripComments(ReadScript(name));
+        Assert.DoesNotContain("client.notify(", text);
+        Assert.Contains("client.send('rtl/ui/close'", text);
+    }
+
+    /// <summary>
+    /// A row must be wired with <c>click</c>, not <c>mousedown</c>.
+    ///
+    /// <para>
+    /// <c>mousedown</c> fired first, the server answered with a new tree, and the
+    /// button the user was pressing was destroyed before its own <c>click</c>
+    /// could run. Clicking "accept" therefore only selected the row and the form
+    /// never changed.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Renderer_WiresRowsWithClickNotMouseDown()
+    {
+        string text = StripComments(ReadScript("uiRenderer.js"));
+        Assert.DoesNotContain("addEventListener('mousedown'", text);
+        Assert.Contains("addEventListener('click'", text);
+    }
+
+    /// <summary>
+    /// The client must never apply an edit whose range is missing.
+    ///
+    /// <para>
+    /// The server used to send document offsets instead of LSP ranges, so
+    /// <c>edit.range</c> was undefined; defaulting to <c>Range(0, 0, 0, 0)</c>
+    /// inserted the replacement at the top of the file and looked like "accept
+    /// does nothing". Skipping the edit and reporting the failure makes the
+    /// mismatch visible instead.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Webview_RefusesEditsWithoutARange()
+    {
+        string text = StripComments(ReadScript("uiView.js"));
+        Assert.Contains("if (!edit || !edit.range) continue;", text);
+        Assert.DoesNotContain("if (!range) return new vscode.Range(0, 0, 0, 0)", text);
+        // A rejected edit must be reported, not swallowed.
+        Assert.Contains("the workspace rejected the edit", text);
+        Assert.Contains("no usable edit range", text);
+    }
+
+    /// <summary>
+    /// A button inside a clickable row must stop propagation, otherwise one
+    /// click sends two events (accept and select) and the later answer can
+    /// repaint from stale state.
+    /// </summary>
+    [Fact]
+    public void Renderer_StopsButtonClicksFromReachingTheRow()
+    {
+        string text = StripComments(ReadScript("uiRenderer.js"));
+        Assert.Contains("stopPropagation()", text);
+    }
+
+    /// <summary>
+    /// The renderer must hand focus back to <c>&lt;body&gt;</c> after a click: the
+    /// body owns the keyboard model, so a focused button would swallow Enter.
+    /// </summary>
+    [Fact]
+    public void Renderer_ReturnsFocusToTheBodyAfterAClick()
+    {
+        string text = StripComments(ReadScript("uiRenderer.js"));
+        Assert.Contains("document.body.focus()", text);
+    }
+
+    // ------------------------------------------------------------------
+    // bracket counting (regex / template literals aware)
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// Counts brackets outside strings, template literals, regex literals and
+    /// comments. Returns the net depth of each kind; all must be zero.
+    /// </summary>
+    /// <summary>
+    /// Removes // and /* */ comments so checks about "does this script use X"
+    /// are not satisfied by prose.
+    /// </summary>
+    private static string StripComments(string text)
+    {
+        System.Text.StringBuilder sb = new(text.Length);
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
+            {
+                while (i < text.Length && text[i] != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+            {
+                i += 2;
+                while (i + 1 < text.Length && !(text[i] == '*' && text[i + 1] == '/')) i++;
+                i += 2;
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`')
+            {
+                char quote = c;
+                sb.Append(c);
+                i++;
+                while (i < text.Length)
+                {
+                    sb.Append(text[i]);
+                    if (text[i] == '\\' && i + 1 < text.Length)
+                    {
+                        sb.Append(text[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    if (text[i] == quote) { i++; break; }
+                    i++;
+                }
+                continue;
+            }
+            sb.Append(c);
+            i++;
+        }
+        return sb.ToString();
+    }
+
+    private static (int braces, int parens, int brackets) CountBrackets(string text)
+    {
+        int braces = 0, parens = 0, brackets = 0;
+        int i = 0;
+        int length = text.Length;
+
+        // True when a '/' at this position starts a regex literal rather than a
+        // division: it follows an operator, a delimiter or a keyword.
+        bool RegexAllowed(int index)
+        {
+            int j = index - 1;
+            while (j >= 0 && char.IsWhiteSpace(text[j])) j--;
+            if (j < 0) return true;
+            char c = text[j];
+            return "([{,;:=!&|?+-*%~^<>".IndexOf(c) >= 0;
+        }
+
+        while (i < length)
+        {
+            char c = text[i];
+
+            // Comments.
+            if (c == '/' && i + 1 < length && text[i + 1] == '/')
+            {
+                while (i < length && text[i] != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < length && text[i + 1] == '*')
+            {
+                i += 2;
+                while (i + 1 < length && !(text[i] == '*' && text[i + 1] == '/')) i++;
+                i += 2;
+                continue;
+            }
+
+            // Strings.
+            if (c == '\'' || c == '"')
+            {
+                char quote = c;
+                i++;
+                while (i < length)
+                {
+                    if (text[i] == '\\') { i += 2; continue; }
+                    if (text[i] == quote) { i++; break; }
+                    i++;
+                }
+                continue;
+            }
+
+            // Template literals: ${ ... } inside them is real code.
+            if (c == '`')
+            {
+                i++;
+                while (i < length)
+                {
+                    if (text[i] == '\\') { i += 2; continue; }
+                    if (text[i] == '`') { i++; break; }
+                    if (text[i] == '$' && i + 1 < length && text[i + 1] == '{')
+                    {
+                        // Skip the interpolation, counting its brackets.
+                        i += 2;
+                        int depth = 1;
+                        while (i < length && depth > 0)
+                        {
+                            char inner = text[i];
+                            if (inner == '{') depth++;
+                            else if (inner == '}') depth--;
+                            else if (inner == '\'' || inner == '"')
+                            {
+                                char quote = inner;
+                                i++;
+                                while (i < length)
+                                {
+                                    if (text[i] == '\\') { i += 2; continue; }
+                                    if (text[i] == quote) break;
+                                    i++;
+                                }
+                            }
+                            i++;
+                        }
+                        continue;
+                    }
+                    i++;
+                }
+                continue;
+            }
+
+            // Regex literal.
+            if (c == '/' && RegexAllowed(i))
+            {
+                i++;
+                bool inClass = false;
+                while (i < length)
+                {
+                    char r = text[i];
+                    if (r == '\\') { i += 2; continue; }
+                    if (r == '[') inClass = true;
+                    else if (r == ']') inClass = false;
+                    else if (r == '/' && !inClass) { i++; break; }
+                    else if (r == '\n') break;
+                    i++;
+                }
+                // Skip flags.
+                while (i < length && char.IsLetter(text[i])) i++;
+                continue;
+            }
+
+            switch (c)
+            {
+                case '{': braces++; break;
+                case '}': braces--; break;
+                case '(': parens++; break;
+                case ')': parens--; break;
+                case '[': brackets++; break;
+                case ']': brackets--; break;
+            }
+            i++;
+        }
+
+        return (braces, parens, brackets);
+    }
+}

@@ -16,11 +16,12 @@ SystemVerilogVSCodeExtension/            # main repository (commit here)
 ├── SystemVerilogCore/                   # submodule: UI-free data / rules / parser
 ├── SystemVerilogLanguageServer/         # submodule: the LSP server
 ├── SystemVerilogLanguageServerWrapper/  # submodule: the binary the extension spawns
+├── SystemVerilogLanguageServer.Tests/   # xUnit suite (in this repository)
 ├── RtlEditorVscodeExtension/            # submodule: the VS Code extension (plain JS)
 ├── SystemVerilogVSCodeExtension/        # solution scaffold (see below)
 │   ├── SystemVerilogVSCodeExtension.slnx
 │   └── SystemVerilogVSCodeExtension/    # placeholder console project
-├── SystemVerilogVSCodeExtension.sln     # all four .NET projects
+├── SystemVerilogVSCodeExtension.sln     # all five .NET projects
 ├── SystemVerilogVSCodeExtension.code-workspace
 ├── .vscode/                             # the ONE set of debug configurations
 └── .agents/                             # working rules / overview for this repo
@@ -32,6 +33,7 @@ SystemVerilogVSCodeExtension/            # main repository (commit here)
 | `SystemVerilogLanguageServer` | The LSP server. Holds no data of its own: it answers every request from `SystemVerilogCore`. |
 | `SystemVerilogLanguageServerWrapper` | The binary the extension actually spawns. Reads `wrapper.settings.yaml`, applies the tuning, registers the extra menu rows, then runs the server's LSP loop **in-process**. |
 | `RtlEditorVscodeExtension` | The extension: plain JavaScript, no build step. Talks LSP, renders the tree / messages / forms. |
+| `SystemVerilogLanguageServer.Tests` | The xUnit suite (not a submodule - it lives in this repository). 291 tests pass without the desktop editor; the parser-backed half needs `CodeEditor2VerilogPlugin` next to it. |
 
 > **`SystemVerilogVSCodeExtension/` is a scaffold, not a product.** Its project
 > is a `Console.WriteLine("Hello, World!")` placeholder; it exists so a .NET
@@ -39,8 +41,8 @@ SystemVerilogVSCodeExtension/            # main repository (commit here)
 > code is the four submodules - nothing is built out of the placeholder project.
 >
 > The two solution files differ on purpose:
-> `SystemVerilogVSCodeExtension.sln` lists all four projects (so a plain
-> `dotnet build` on it also builds the wrapper), while
+> `SystemVerilogVSCodeExtension.sln` lists all five projects (so a plain
+> `dotnet build` on it also builds the wrapper and the tests), while
 > `SystemVerilogVSCodeExtension/SystemVerilogVSCodeExtension.slnx` lists only
 > Core / Server / the placeholder.
 
@@ -157,6 +159,26 @@ dotnet build SystemVerilogLanguageServerWrapper/SystemVerilogLanguageServerWrapp
 > another process")**, a language server or Visual Studio is still holding the
 > DLLs. Close it (or stop the debug session) and rebuild - it is not a code
 > error.
+
+### Tests
+
+```bash
+dotnet test SystemVerilogLanguageServer.Tests/SystemVerilogLanguageServer.Tests.csproj
+```
+
+**291 tests pass** on a checkout that does not contain the desktop editor.
+
+A subset drives the **real parser through `CodeEditor2VerilogPlugin`**, which
+lives in the desktop repository. `SystemVerilogLanguageServer.Tests.csproj`
+detects that checkout (`PluginVerilogAvailable`, or force it with
+`-p:PluginVerilogAvailable=true`) and compiles those files only when it is
+present. Without it they are excluded, so the suite builds and runs on its own
+instead of failing with 31 `CS0246` errors.
+
+`BundledServerUiTests` drives the bundled server over stdio the way the extension
+does. It uses `server/` (`server-linux-x64/` on Linux) when the bundle exists and
+falls back to the freshly built wrapper otherwise, so it is meaningful before the
+first `update-server` run.
 
 The extension itself needs **no build step**: it is plain JavaScript at the
 extension root (`extension.js`, `hierarchy.js`, `messageView.js`, `uiView.js`,

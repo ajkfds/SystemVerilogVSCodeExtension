@@ -1,0 +1,100 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>SystemVerilogLanguageServer.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    The desktop editor (CodeEditor2 / CodeEditor2VerilogPlugin) lives in another
+    repository. A subset of these tests drives the *real* parser through it, so
+    they can only compile when that checkout is present.
+
+    Detected, not assumed: the reference and those test files are switched on by
+    PluginVerilogAvailable, so this project builds and runs on its own (the
+    UI-free tests) and gains the parser-backed half when the plugin is next to
+    it. Turning it on by hand:
+        dotnet test -p:PluginVerilogAvailable=true
+  -->
+  <PropertyGroup>
+    <PluginVerilogProject>$(MSBuildThisFileDirectory)..\CodeEditor2VerilogPlugin\CodeEditor2VerilogPlugin\CodeEditor2VerilogPlugin.csproj</PluginVerilogProject>
+    <PluginVerilogAvailable Condition="'$(PluginVerilogAvailable)' == '' And Exists('$(PluginVerilogProject)')">true</PluginVerilogAvailable>
+    <PluginVerilogAvailable Condition="'$(PluginVerilogAvailable)' == ''">false</PluginVerilogAvailable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="10.1.1">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SystemVerilogCore\SystemVerilogCore.csproj" />
+    <ProjectReference Include="..\SystemVerilogLanguageServer\SystemVerilogLanguageServer.csproj" />
+    <!-- The wrapper (the binary the extension spawns) is covered here: its
+         settings → catalog → wire path is the only place a user's menu
+         additions can break, and it is not reachable from the server alone. -->
+    <ProjectReference Include="..\SystemVerilogLanguageServerWrapper\SystemVerilogLanguageServerWrapper.csproj" />
+  </ItemGroup>
+
+  <!-- Parser-backed tests: they drive the real parser through the desktop
+       plugin, so both the reference and the files are conditional. -->
+  <ItemGroup Condition="'$(PluginVerilogAvailable)' == 'true'">
+    <ProjectReference Include="$(PluginVerilogProject)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(PluginVerilogAvailable)' != 'true'">
+    <Compile Remove="AssignmentCheckTests.cs" />
+    <Compile Remove="AutoConnectFormControllerTests.cs" />
+    <Compile Remove="DebugAssignDotTests.cs" />
+    <Compile Remove="DebugAssignmentPatternTests.cs" />
+    <Compile Remove="DebugClassParamTests.cs" />
+    <Compile Remove="DebugConstructorParseTests.cs" />
+    <Compile Remove="DebugDirectiveTests.cs" />
+    <Compile Remove="DebugMacroDuplicateTests.cs" />
+    <Compile Remove="DebugMacroTraceTests.cs" />
+    <Compile Remove="DebugMeaninglessDotTests.cs" />
+    <Compile Remove="DebugNonescapedTests.cs" />
+    <Compile Remove="DebugPerfScr1Tests.cs" />
+    <Compile Remove="DebugProcAssignTests.cs" />
+    <Compile Remove="DebugPropertyIffTests.cs" />
+    <Compile Remove="DebugTimescaleCommentTests.cs" />
+    <Compile Remove="HintContentTests.cs" />
+    <Compile Remove="ParserBackedAdapterTests.cs" />
+    <Compile Remove="ParserWarningTests.cs" />
+    <Compile Remove="SimulationSetupTests.cs" />
+    <Compile Remove="SvTestsParserHarness.cs" />
+    <Compile Remove="SvTestsParserTests.cs" />
+    <Compile Remove="SyncDomainTests.cs" />
+    <Compile Remove="ToolCallHeaderFormatterTests.cs" />
+    <Compile Remove="UiControllerRoundTripTests.cs" />
+    <Compile Remove="VerilogTreeBuilderTests.cs" />
+  </ItemGroup>
+
+  <!-- Two files are only *partly* parser-backed: one test method each reaches
+       for the plugin. They stay compiled (the rest of their tests are UI-free)
+       and the plugin-dependent test is switched off with this constant. -->
+  <PropertyGroup Condition="'$(PluginVerilogAvailable)' != 'true'">
+    <DefineConstants>$(DefineConstants);PLUGIN_VERILOG_UNAVAILABLE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Update="TestResults\**" Visible="false" />
+  </ItemGroup>
+
+</Project>

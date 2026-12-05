@@ -32,6 +32,7 @@ desktop (Avalonia) editor.
 | **SystemVerilogLanguageServer** | **基準実装**。SystemVerilogCore から取得して LSP に変換するだけ | **自前でデータ保持しない** |
 | **SystemVerilogLanguageServerWrapper** | `wrapper.settings.yaml` の適用 + メニュー行の追加登録。その後サーバの LSP ループを**同一プロセスで**実行 | ツリー / parse 結果 / buffer を保持しない |
 | **RtlEditorVscodeExtension** | 表示のみ (ツリー・メッセージ・フォーム・スニペット・ツールメニュー) | サーバが判断できることを判断しない (ラベル・可否・順序・"accept" の意味) |
+| **SystemVerilogLanguageServer.Tests** | 上記 3 アセンブリの契約と生成物の検証 (xUnit) | テスト対象の規則を再実装しない |
 
 **拡張は SystemVerilogLanguageServer を介す。** サーバは SystemVerilogCore の契約に接続し、
 拡張はサーバの `rtl/*` リクエストだけを見る。拡張から SystemVerilogCore へ直接触る経路は作らない。
@@ -91,11 +92,12 @@ SystemVerilogVSCodeExtension/             # main repository (git add/commit here
 ├── SystemVerilogCore/                    # submodule: UI-free data / rules / parser
 ├── SystemVerilogLanguageServer/          # submodule: LSP server (基準経路)
 ├── SystemVerilogLanguageServerWrapper/   # submodule: 拡張が起動するバイナリ
+├── SystemVerilogLanguageServer.Tests/    # xUnit テスト (本リポジトリ内)
 ├── RtlEditorVscodeExtension/             # submodule: VS Code 拡張 (plain JS)
 ├── SystemVerilogVSCodeExtension/         # solution scaffold (placeholder project)
 │   ├── SystemVerilogVSCodeExtension.slnx
 │   └── SystemVerilogVSCodeExtension/
-├── SystemVerilogVSCodeExtension.sln      # 4 プロジェクト
+├── SystemVerilogVSCodeExtension.sln      # 5 プロジェクト
 ├── SystemVerilogVSCodeExtension.code-workspace
 ├── .vscode/                              # デバッグ構成はここだけ
 └── .agents/                              # 本リポジトリの作業ルール / 概要
@@ -109,6 +111,11 @@ SystemVerilogVSCodeExtension/             # main repository (git add/commit here
 > **`SystemVerilogVSCodeExtension/` は足場であって製品ではない。** 中のプロジェクトは
 > `Console.WriteLine("Hello, World!")` のプレースホルダで、.NET ソリューションが
 > 3 ライブラリと拡張フォルダをまとめるために存在する。
+
+> **テストは本リポジトリ内にある** (`SystemVerilogLanguageServer.Tests`、サブモジュールではない)。
+> デスクトップエディタを持たないチェックアウトでも **291 件が合格**する。
+> 実パーサを駆動する一部のテストは `CodeEditor2VerilogPlugin` (別リポジトリ) を必要とし、
+> `.csproj` の `PluginVerilogAvailable` で検出して、存在する場合のみコンパイルする。
 
 ### サブモジュール一覧
 
@@ -151,6 +158,16 @@ dotnet build SystemVerilogVSCodeExtension.sln -clp:ErrorsOnly
 ```
 dotnet build SystemVerilogLanguageServerWrapper/SystemVerilogLanguageServerWrapper.csproj -clp:ErrorsOnly
 ```
+
+テスト:
+
+```
+dotnet test SystemVerilogLanguageServer.Tests/SystemVerilogLanguageServer.Tests.csproj
+```
+
+デスクトップエディタが無いチェックアウトで **291 件合格**。実パーサを駆動するテストは
+`CodeEditor2VerilogPlugin` (別リポジトリ) がある場合のみコンパイルされる
+(`PluginVerilogAvailable` で自動検出、`-p:PluginVerilogAvailable=true` で強制)。
 
 > `MSB3027` / `MSB3021`（"file is being used by another process"）はコードのエラーではない。
 > 起動中の言語サーバや Visual Studio が DLL を掴んでいる。閉じてから再 build する。
