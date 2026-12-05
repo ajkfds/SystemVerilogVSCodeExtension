@@ -114,9 +114,48 @@ webview は別プロセスなので C# オブジェクトを渡せない。代�
 - `style` / `state` は**セマンティック** (`Primary` / `Danger` / `Muted` / `Accepted` / `Rejected` ...)。
   生の CSS を送るとテーマ追従が壊れ、データ層にマークアップが漏れる。
 - 操作は `UiEvent` (node id + kind) として戻り、サーバが**新しいツリー**を返す。
-  「どの行が kept か」「accept とは何か」の判断はサーバ側 (`AutoConnectFormController`) にだけある。
+  「どの行が kept か」「accept とは何か」の判断はサーバ側にだけある。
 - 語彙を増やすと**全ホストで実装が必要**になる。4 種類で表せないものは
   サーバ記述フォームにしない。
+
+### 行フォームの一般化 (`UiSelectionFormController`)
+
+`AutoConnectFormController` が**唯一の** `IUiController` だった頃は、対話モデル
+(accept / reject / keep、矢印キー、選択、state glyph) がその中に書かれていた。
+2 つ目の「行ごとに値を選ぶ」tool を作るには、そのモデルを丸ごと写すしかなかった。
+
+現在はモデルが **`SystemVerilogCore.Ui.UiSelectionFormController`** の 1 実装で、
+フォームは **`UiSelectionForm`** (Title / Subtitle / Rows / `Apply` コールバック) として
+**記述するだけ**になる。
+
+| 型 | 役割 |
+|---|---|
+| `UiSelectionForm` | フォームの記述 (行・文言・apply コールバック) |
+| `UiSelectionRow` | 1 行 (Key / Label / Direction / Group / CurrentValue / Candidates / KeepsExistingValue) |
+| `UiSelectionFormController` | 対話モデル。`Key` を dictionary キーにした選択結果を `Apply` へ渡す |
+
+- `AutoConnectFormController` は `UiSelectionForm` を組み立てる**薄い層**になった。
+- 別 snippet の行フォームは `SnippetFormBuilder.Describe(...)` に足す。
+  クライアントは `rtl/ui/open` に `kind: "snippetForm"` + `snippet: <id>` を渡すだけで、
+  webview のコードは増えない。
+- 実装済み: `portConnectionCreate`
+  (拡張コマンド `systemverilogLsp.snippet.portConnectionsForm`)。
+
+## 6b. ツリーのラベル色 (クロスプロジェクト)
+
+`TreeItem` には**ラベルの色を設定する API が無い**。色を付けられるのは
+`FileDecoration.color` だけで、decoration には `resourceUri` が要る。したがって:
+
+1. サーバは **`labelStyle`** に**意味名** (`crossProject`) を入れて返す (色は送らない)、
+2. `getTreeItem` は style を持つノードに**合成 URI**
+   (`systemverilogLsp-label:` + 色 id + `?<node key>`) を `resourceUri` として付ける、
+3. `FileDecorationProvider` がその scheme だけに答える。
+
+**URI はノードごとに一意でなければならない**。`resourceUri` は TreeItem の identity に
+使われるので、共有すると全クロスプロジェクトノードが 1 行に潰れる。
+
+色 id は `LABEL_STYLES` の 1 箇所で写す (`crossProject` → `errorForeground`)。
+`HierarchyNode.IconColor` / `Badge` は**アイコン**の装飾であり、ラベル色とは別物。
 
 ## 7. 生成物 (手で編集しない)
 

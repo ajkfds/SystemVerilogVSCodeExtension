@@ -113,7 +113,7 @@ SystemVerilogVSCodeExtension/             # main repository (git add/commit here
 > 3 ライブラリと拡張フォルダをまとめるために存在する。
 
 > **テストは本リポジトリ内にある** (`SystemVerilogLanguageServer.Tests`、サブモジュールではない)。
-> デスクトップエディタを持たないチェックアウトでも **291 件が合格**する。
+> デスクトップエディタを持たないチェックアウトでも **343 件が合格**する。
 > 実パーサを駆動する一部のテストは `CodeEditor2VerilogPlugin` (別リポジトリ) を必要とし、
 > `.csproj` の `PluginVerilogAvailable` で検出して、存在する場合のみコンパイルする。
 
@@ -165,7 +165,7 @@ dotnet build SystemVerilogLanguageServerWrapper/SystemVerilogLanguageServerWrapp
 dotnet test SystemVerilogLanguageServer.Tests/SystemVerilogLanguageServer.Tests.csproj
 ```
 
-デスクトップエディタが無いチェックアウトで **291 件合格**。実パーサを駆動するテストは
+デスクトップエディタが無いチェックアウトで **343 件合格**。実パーサを駆動するテストは
 `CodeEditor2VerilogPlugin` (別リポジトリ) がある場合のみコンパイルされる
 (`PluginVerilogAvailable` で自動検出、`-p:PluginVerilogAvailable=true` で強制)。
 

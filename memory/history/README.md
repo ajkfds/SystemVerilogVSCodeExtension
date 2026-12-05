@@ -8,7 +8,7 @@
 
 | ファイル | 内容 |
 |---|---|
-| (なし) | まだ履歴は無い。最初の完了タスクから `archive-01.md` を作る |
+| `archive-01.md` | SystemVerilog 名前空間を workspace (project) ごとに分離 |
 
 ## 運用
 

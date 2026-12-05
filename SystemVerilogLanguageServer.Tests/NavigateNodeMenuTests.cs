@@ -25,6 +25,7 @@ namespace SystemVerilogLanguageServer.Tests;
 /// with <see cref="HierarchyMenuCatalog.Entry.Hosts"/>.
 /// </para>
 /// </remarks>
+[Collection(MenuCatalogCollection.Name)]
 public class NavigateNodeMenuTests
 {
     /// <summary>

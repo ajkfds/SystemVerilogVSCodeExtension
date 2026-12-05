@@ -1,6 +1,7 @@
 # 現在の状態
 
-- 最終更新: ドキュメント整備 (VS Code 拡張リポジトリとしての現状を反映)
+- 最終更新: `// @project` ノードの赤ラベル / wrapper の menu・snippet 追加例 /
+  行フォームの一般化 (`UiSelectionFormController`)
 
 ## このリポジトリの現在地
 
@@ -15,7 +16,7 @@
 - **動く状態**: `dotnet build` は成功する (警告のみ)。拡張は F5 で起動し、wrapper を stdio で spawn する。
   直近の build 確認時に `MSB3027` / `MSB3021` が出たのは、起動中のサーバ / Visual Studio が
   DLL をロックしていたため。コードのエラーではない。
-- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **291 件合格**。
+- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **343 件合格**。
   実パーサを駆動する一部のテストは `CodeEditor2VerilogPlugin` (別リポジトリ) を必要とするため、
   `.csproj` の `PluginVerilogAvailable` で存在を検出し、無い場合はそのファイルを
   `<Compile Remove>` してビルドから外す (以前は 31 件の `CS0246` でビルド自体が失敗していた)。
@@ -32,6 +33,65 @@
   buffer の保持場所を持たない。
 - 禁止: 拡張側に新しい判断ロジックを置く・サーバが決められることをクライアントで再実装する・
   データ層から `Dispatcher` / UI 型を参照する・サーバがファイルを直接書く。
+
+### 名前空間の境界 (workspace = project)
+
+- **project が名前空間の単位**。`DefinitionNameSpace` / `PackageNameSpace` /
+  `UnitNameSpace` は 1 project 分の宣言しか持たない。
+- **workspace folder ごとに別 project**。LSP は `InMemoryProject` を
+  **workspace root をキー**に持つ (`GetOrCreateProjectForRoot`)。folder 名キーは
+  同名 folder (`a/rtl`, `b/rtl`) で名前空間が融合するので**使わない**。
+- 同名 module は複数 workspace で定義できる (衝突しない)。
+- 別 workspace の宣言は**見えない**。`// @project <folder 名>` を書いた時だけ
+  `IVerilogProject.ResolveProject` 経由で target project の名前空間を引く。
+- `IVerilogNameSpaceFile.ProjectName` は **folder 名** (root path ではない)。
+  `ParsedDocument.KeyGenerator` のキー先頭もこの名前。
+- workspace 外のファイルは **rootless project** に落ちる (parse はされるが
+  どの名前空間にも入らない)。workspace project に吸わせない。
+- 詳細: `memory/history/archive-01.md`
+
+### 行フォームは 1 つの汎用エンジン (確定)
+
+- 対話モデル (accept / reject / keep、矢印キー、選択、state glyph) は
+  **`SystemVerilogCore.Ui.UiSelectionFormController`** の 1 実装。
+  `AutoConnectFormController` は **`UiSelectionForm` を組み立てるだけ**の薄い層。
+- フォームは **`UiSelectionForm`** (Title / Subtitle / Rows / Apply コールバック) で記述する。
+  row は `UiSelectionRow` (Key / Label / Direction / Group / CurrentValue / Candidates /
+  KeepsExistingValue)。**Key が apply の dictionary キー**。
+- 新しい snippet が行フォームを持ちたい時は
+  **`SystemVerilogCore.Snippets.SnippetFormBuilder.Describe(...)`** に足す。
+  クライアントは `rtl/ui/open` の `kind: "snippetForm"` + `snippet: <id>` を渡すだけ
+  (webview のコードは増えない)。
+- 実装済み: `portConnectionCreate` (Fill Port Connections)。
+  拡張のコマンドは `systemverilogLsp.snippet.portConnectionsForm`。
+
+### クロスプロジェクトノードの見た目
+
+- `IBuildingBlockInstantiation.SourceProjectName` (parse 時に確定) と
+  `InstantiatingItem.Project.Name` を比較し、
+  `VerilogInstanceItem.IsCrossProject` → `IVerilogTreeNode.IsCrossProject` に載せる。
+- LSP は **`labelStyle: "crossProject"`** (意味名。色ではない) を返す。
+  拡張は `LABEL_STYLES` で `errorForeground` に写し、
+  **`FileDecoration`** でラベルを着色する (TreeItem に色 API が無いため。
+  `resourceUri` は **ノードごとに一意** にする — 共有すると TreeItem の identity が
+  衝突して 1 行に潰れる)。
+
+### wrapper での menu / snippet 追加例
+
+- **menu 行を C# で足す**: `HierarchyMenuCatalog.Register` に
+  `ContributedByHost = true` + `Hosts` を付けて登録し、
+  `IMenuContribution.GetDisabledReason` / `Invoke` で答える。
+  例は **`SystemVerilogLanguageServerWrapper/WrapperExampleContribution.cs`**
+  (`examples: { enabled: true }` で有効化。既定 OFF —
+  「空の設定ファイルは素のサーバと同一」を壊さないため)。
+- **snippet を設定ファイルで足す**: `snippets.entries[]` に `template`
+  (VS Code snippet 記法) を書く。同じ文字列を plain text にも描画して両ホストへ渡す。
+  計算が必要な snippet は C# (`WrapperExampleContribution.BuildSnippet`)。
+- サーバ側の受け口は
+  `SnippetProvider.ContributedSnippetFactory` / `IMenuContribution.BuildSnippet`。
+  **組み込み名は先に switch が答える**ので、ホストが既存 tool を上書きすることはできない。
+  未知の名前は **parse 完了チェックより先に** ホストへ問い合わせる
+  (リテラル snippet は parse 結果を必要としないため)。
 
 ## 現状の実装で押さえるべき点
 
@@ -54,7 +114,7 @@
 
 ## 未解決 / 注意が必要な点
 
-- **テストの 2 層構造**: デスクトップエディタ非依存の 291 件は常に動く。実パーサ依存の層
+- **テストの 2 層構造**: デスクトップエディタ非依存の 343 件は常に動く。実パーサ依存の層
   (`SvTestsParserTests` / `ParserBackedAdapterTests` / `VerilogTreeBuilderTests` / `SimulationSetupTests` /
   `UiControllerRoundTripTests` ほか計 25 ファイル) は `CodeEditor2VerilogPlugin` が無いと
   **コンパイル対象から外れる**ため、このリポジトリ単体では**検証されない**。
@@ -78,12 +138,21 @@
 
 ## Next Steps
 
-1. `LspHandler.Unimplemented.cs` のうち本当に空な 6 つ (`codeAction` / `codeLens` /
+1. **`// @project` ノードの赤ラベルを実機で確認する**。自動テストは `labelStyle` の
+   受け渡しまでしか見ていない (VS Code の描画は GUI でしか確かめられない)。
+   multi-root で 2 project を開き、`MODULE // @project <folder>` の行だけが赤くなること、
+   同じツリー内の他ノードが黒いままであることを見る。
+2. `LspHandler.Unimplemented.cs` のうち本当に空な 6 つ (`codeAction` / `codeLens` /
    `inlayHint` / `onTypeFormatting` / `completionItem/resolve` / `executeCommand`) を、
    拡張が既に provider 登録済みのものから順に実装する。
-2. 実パーサ依存の 25 テストファイルを回す運用を決める (デスクトップのチェックアウトを
+3. 実パーサ依存の 25 テストファイルを回す運用を決める (デスクトップのチェックアウトを
    並べた状態で `-p:PluginVerilogAvailable=true` を CI で回す、など)。
-3. `RuleSetTests.IsRuleFilePath` の対象を `SystemVerilogCore` へ移せるか検討する
+4. `RuleSetTests.IsRuleFilePath` の対象を `SystemVerilogCore` へ移せるか検討する
    (移せれば実質スキップが 1 件減る)。
-4. `memory/history/` に完了タスクを積む運用を開始する (現時点では履歴なし)。
-5. `testRtl/` (git 管理外の作業用フォルダ) の扱いを決める。
+5. 名前空間分離の実地確認: 同名 module を持つ 2 つの workspace folder を multi-root で開き、
+   (a) 衝突しない (b) `// @project` 無しでは `unfound module` (c) `// @project` 付きで解決、
+   を確認する。
+6. `testRtl/` (git 管理外の作業用フォルダ) の扱いを決める。
+7. `snippetForm` の適用後テキストを実機で確認する (自動テストは「1 編集 + closePanel」まで)。
+   `portConnectionCreate` の行フォームは `plainText` を書くので、tab stop は残らない。
+   必要なら「フォーム適用後もタブストップを残す」版を検討する。

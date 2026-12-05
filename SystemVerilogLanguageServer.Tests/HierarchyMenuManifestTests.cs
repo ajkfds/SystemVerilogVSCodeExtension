@@ -22,6 +22,7 @@ namespace SystemVerilogLanguageServer.Tests;
 /// matches the catalog, which is the only way the two can drift.
 /// </para>
 /// </remarks>
+[Collection(MenuCatalogCollection.Name)]
 public class HierarchyMenuManifestTests
 {
     /// <summary>

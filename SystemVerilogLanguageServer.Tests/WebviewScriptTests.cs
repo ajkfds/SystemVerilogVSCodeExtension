@@ -285,6 +285,75 @@ public class WebviewScriptTests
         Assert.Contains("document.body.focus()", text);
     }
 
+    /// <summary>
+    /// The tree must colour a node's LABEL from the server's semantic style, and
+    /// it must do so through a <c>FileDecoration</c>.
+    ///
+    /// <para>
+    /// VS Code's tree API has no "set the label colour" property: a row's text is
+    /// only coloured by a <c>FileDecoration.color</c>, and a decoration needs a
+    /// <c>resourceUri</c>. So <c>getTreeItem</c> mints a synthetic URI for a
+    /// styled node and the provider answers for it. Losing either half leaves the
+    /// cross-project node indistinguishable from a local one, silently.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Hierarchy_ColoursLabelsThroughAFileDecoration()
+    {
+        string text = StripComments(ReadScript("hierarchy.js"));
+
+        // the semantic name the server sends maps onto a THEME colour id
+        Assert.Contains("crossProject", text);
+        Assert.Contains("errorForeground", text);
+
+        // the item carries a synthetic resourceUri ...
+        Assert.Contains("resourceUri", text);
+        // ... and the provider answers for exactly that scheme
+        Assert.Contains("LABEL_URI_SCHEME", text);
+        Assert.Contains("registerFileDecorationProvider", text);
+        Assert.Contains("new vscode.ThemeColor(", text);
+    }
+
+    /// <summary>
+    /// A styled tree item's synthetic URI must be UNIQUE PER NODE.
+    ///
+    /// <para>
+    /// VS Code derives a tree item's identity from its <c>resourceUri</c> when no
+    /// explicit id is given, so one shared URI collapses every cross-project node
+    /// into a single row (the view then shows one item and expands it instead of
+    /// the real ones).
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Hierarchy_LabelUriIsUniquePerNode()
+    {
+        string text = StripComments(ReadScript("hierarchy.js"));
+
+        // the query carries the node key
+        Assert.Contains("query: nodeKey(", text);
+        Assert.Contains("function nodeKey(", text);
+    }
+
+    /// <summary>
+    /// The client must not send the label style to a place the server does not
+    /// read, or read a field the server does not send: both sides use the same
+    /// camelCase property name.
+    /// </summary>
+    [Fact]
+    public void Hierarchy_ReadsTheLabelStyleFieldTheServerSends()
+    {
+        string client = StripComments(ReadScript("hierarchy.js"));
+
+        // the server's DTO property name, verbatim
+        string server = File.ReadAllText(Path.Combine(
+            ExtensionRoot(), "..", "SystemVerilogLanguageServer", "RtlHierarchy.cs"));
+
+        // the field is transported under "labelStyle" on the server ...
+        Assert.Contains("JsonPropertyName(\"labelStyle\")", server);
+        // ... and read under the same name on the client
+        Assert.Contains("node.labelStyle", client);
+    }
+
     // ------------------------------------------------------------------
     // bracket counting (regex / template literals aware)
     // ------------------------------------------------------------------

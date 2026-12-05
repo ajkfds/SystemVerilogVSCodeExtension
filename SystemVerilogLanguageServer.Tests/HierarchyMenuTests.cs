@@ -19,6 +19,7 @@ namespace SystemVerilogLanguageServer.Tests;
 /// <c>CoreBridge.HierarchyMenuCatalog</c>. These tests pin that contract.
 /// </para>
 /// </summary>
+[Collection(MenuCatalogCollection.Name)]
 public class HierarchyMenuTests : IDisposable
 {
     private readonly string _root;

@@ -13,6 +13,7 @@ namespace SystemVerilogLanguageServer.Tests;
 /// the same menus. A drift here is invisible in C# and only shows up as a wrong
 /// VS Code menu, so it is checked mechanically.
 /// </summary>
+[Collection(MenuCatalogCollection.Name)]
 public class HierarchyMenuManifestSyncTests
 {
     /// <summary>

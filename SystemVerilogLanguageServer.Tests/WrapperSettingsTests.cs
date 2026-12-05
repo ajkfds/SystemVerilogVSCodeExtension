@@ -17,6 +17,7 @@ namespace SystemVerilogLanguageServer.Tests;
 /// the guarantee that matters most: <b>a wrapper never changes what the server
 /// already does</b>.
 /// </summary>
+[Collection(MenuCatalogCollection.Name)]
 public sealed class WrapperSettingsTests
 {
     // ------------------------------------------------------------------
