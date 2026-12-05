@@ -61,6 +61,7 @@
   <ItemGroup Condition="'$(PluginVerilogAvailable)' != 'true'">
     <Compile Remove="AssignmentCheckTests.cs" />
     <Compile Remove="AutoConnectFormControllerTests.cs" />
+    <Compile Remove="ConnectionCheckTests.cs" />
     <Compile Remove="DebugAssignDotTests.cs" />
     <Compile Remove="DebugAssignmentPatternTests.cs" />
     <Compile Remove="DebugClassParamTests.cs" />

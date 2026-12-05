@@ -241,6 +241,32 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// The webview must handle <c>selectHierarchyNode</c>, and it must do so by
+    /// forwarding the (file, instance path) pair to the hierarchy module.
+    ///
+    /// <para>
+    /// A server-described form can point at a place in the design (Connection
+    /// Check). The form must not know how the tree is built - that would be a
+    /// second implementation of the hierarchy - so the webview forwards the pair
+    /// and the tree resolves it.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Webview_ForwardsHierarchySelectionsToTheTree()
+    {
+        string ui = StripComments(ReadScript("uiView.js"));
+        Assert.Contains("action.kind === 'selectHierarchyNode'", ui);
+        Assert.Contains("systemverilogLsp.selectHierarchyNode", ui);
+        Assert.Contains("action.instancePathSegments", ui);
+
+        // The resolution itself lives with the tree, not in the form.
+        string hierarchy = StripComments(ReadScript("hierarchy.js"));
+        Assert.Contains("systemverilogLsp.selectHierarchyNode", hierarchy);
+        Assert.Contains("async findNode(", hierarchy);
+        Assert.Contains("view.reveal(node", hierarchy);
+    }
+
+    /// <summary>
     /// The client must never apply an edit whose range is missing.
     ///
     /// <para>

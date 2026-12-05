@@ -119,7 +119,7 @@ public class UiControllerRoundTripTests : IDisposable
             await ParseAsync(CreateProject("uiround"), "uiround.sv", ModuleText);
         int index = ModuleText.IndexOf("u_child", StringComparison.Ordinal);
 
-        SystemVerilogCore.AutoConnect.AutoConnectFormController controller = new(
+        SystemVerilogCore.Snippets.AutoConnect.AutoConnectFormController controller = new(
             parsed, index, resolveIndex: () => index, getIndent: _ => "  ");
 
         UiNode before = controller.Build();
@@ -150,7 +150,7 @@ public class UiControllerRoundTripTests : IDisposable
             await ParseAsync(CreateProject("uiround2"), "uiround2.sv", ModuleText);
         int index = ModuleText.IndexOf("u_child", StringComparison.Ordinal);
 
-        SystemVerilogCore.AutoConnect.AutoConnectFormController controller = new(
+        SystemVerilogCore.Snippets.AutoConnect.AutoConnectFormController controller = new(
             parsed, index, resolveIndex: () => index, getIndent: _ => "  ");
 
         List<string> before = Flatten(controller.Build()).OfType<UiText>().Select(t => t.Text).ToList();
@@ -179,7 +179,7 @@ public class UiControllerRoundTripTests : IDisposable
             await ParseAsync(CreateProject("uiround3"), "uiround3.sv", ModuleText);
         int index = ModuleText.IndexOf("u_child", StringComparison.Ordinal);
 
-        SystemVerilogCore.AutoConnect.AutoConnectFormController controller = new(
+        SystemVerilogCore.Snippets.AutoConnect.AutoConnectFormController controller = new(
             parsed, index, resolveIndex: () => index, getIndent: _ => "  ");
         controller.Build();
 
@@ -200,7 +200,7 @@ public class UiControllerRoundTripTests : IDisposable
             await ParseAsync(CreateProject("uiround4"), "uiround4.sv", ModuleText);
         int index = ModuleText.IndexOf("u_child", StringComparison.Ordinal);
 
-        SystemVerilogCore.AutoConnect.AutoConnectFormController controller = new(
+        SystemVerilogCore.Snippets.AutoConnect.AutoConnectFormController controller = new(
             parsed, index, resolveIndex: () => index, getIndent: _ => "  ");
 
         string json = JsonSerializer.Serialize(controller.Build());

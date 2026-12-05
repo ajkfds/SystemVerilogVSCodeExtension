@@ -209,24 +209,39 @@ public class ToolMenuTests : IDisposable
     }
 
     /// <summary>
-    /// A tool that needs a window only the desktop editor owns is flagged, so
-    /// the client can hide it instead of dispatching a command that cannot work.
+    /// Connection Check is no longer desktop-only: its trace is UI-free and the
+    /// result is a row form both hosts render, so it is offered everywhere - but
+    /// only when the caret is actually on a signal.
+    ///
+    /// <para>
+    /// It used to be flagged <c>desktopOnly</c> because the result was a tree view
+    /// the desktop editor owned, which meant VS Code greyed the row out forever.
+    /// </para>
     /// </summary>
     [Fact]
-    public void ToolMenu_FlagsDesktopOnlyTools()
+    public void ToolMenu_ConnectionCheck_FollowsTheCaretAndIsNotDesktopOnly()
     {
         LspHandler handler = CreateInitializedHandler();
-        const string text = "module top();\nendmodule\n";
+        const string text =
+            "module top(input logic clk);\n" +
+            "endmodule\n";
         string uri = WriteFile("top.sv", text);
         DidOpen(handler, uri, text);
 
-        JsonElement result = RequestMenu(handler, uri, 1, 0);
+        // The caret is on the port name `clk` ("module top(input logic clk);"):
+        // the tool applies.
+        JsonElement onSignal = FindEntry(RequestMenu(handler, uri, 0, 24), "connectionCheck");
+        Assert.False(onSignal.GetProperty("desktopOnly").GetBoolean());
+        Assert.True(onSignal.GetProperty("enabled").GetBoolean());
 
-        JsonElement check = FindEntry(result, "connectionCheck");
-        Assert.True(check.GetProperty("desktopOnly").GetBoolean());
-        Assert.False(check.GetProperty("enabled").GetBoolean());
+        // The caret is on the module keyword: there is no signal to trace.
+        JsonElement offSignal = FindEntry(RequestMenu(handler, uri, 0, 2), "connectionCheck");
+        Assert.False(offSignal.GetProperty("desktopOnly").GetBoolean());
+        Assert.False(offSignal.GetProperty("enabled").GetBoolean());
+        Assert.Contains("signal", offSignal.GetProperty("reason").GetString());
 
-        Assert.False(FindEntry(result, "alwaysFF").GetProperty("desktopOnly").GetBoolean());
+        Assert.False(FindEntry(RequestMenu(handler, uri, 0, 24), "alwaysFF")
+            .GetProperty("desktopOnly").GetBoolean());
     }
 
     /// <summary>

@@ -63,6 +63,29 @@ public class UiProtocolTests : IDisposable
         return (new Uri(path).AbsoluteUri, ModuleText);
     }
 
+    /// <summary>
+    /// A module that drives and reads one net, so Connection Check has a trace to
+    /// show. The signal sits on <see cref="TraceSignalLine"/> /
+    /// <see cref="TraceSignalCharacter"/> (the `net` in `assign net = 1'b1;`).
+    /// </summary>
+    private const string TraceModuleText =
+        "module ui_cc;\n" +
+        "  logic net;\n" +
+        "  logic q;\n" +
+        "  assign net = 1'b1;\n" +
+        "  assign q = net;\n" +
+        "endmodule\n";
+
+    private const int TraceSignalLine = 3;
+    private const int TraceSignalCharacter = 9;
+
+    private (string uri, string text) WriteTraceModule(string name)
+    {
+        string path = Path.Combine(_root, name);
+        File.WriteAllText(path, TraceModuleText);
+        return (new Uri(path).AbsoluteUri, TraceModuleText);
+    }
+
     private void DidOpen(LspHandler handler, string uri, string text)
     {
         string json = JsonSerializer.Serialize(new
@@ -271,6 +294,89 @@ public class UiProtocolTests : IDisposable
         Assert.Equal("stack", opened.GetProperty("tree").GetProperty("type").GetString());
         string serialized = opened.GetProperty("tree").GetRawText();
         Assert.Contains("\"cancel\"", serialized);
+    }
+
+    /// <summary>
+    /// Connection Check is served through the SAME <c>rtl/ui/open</c> path as the
+    /// port-connections form (<c>kind: "snippetForm"</c>), so the client needs no
+    /// new form kind for it.
+    ///
+    /// <para>
+    /// The answer must be a renderable tree, and the row text must not be the
+    /// port shape (<c>.port(value)</c>) - the form is a list of places, which is
+    /// what the <c>RenderRow</c> hook exists for.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Open_ConnectionCheckForm_RendersTheTraceNotPortRows()
+    {
+        (string uri, string text) = WriteTraceModule("ui_cc.sv");
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        JsonElement opened = Request(handler, "rtl/ui/open", new
+        {
+            kind = "snippetForm",
+            snippet = "connectionCheck",
+            textDocument = new { uri },
+            position = new { line = TraceSignalLine, character = TraceSignalCharacter },
+        });
+
+        Assert.False(string.IsNullOrEmpty(opened.GetProperty("panelId").GetString()));
+        string tree = opened.GetProperty("tree").GetRawText();
+        Assert.Equal("stack", opened.GetProperty("tree").GetProperty("type").GetString());
+        // the trace produced rows (the module drives `net` and reads it)
+        Assert.Contains("DRIVER", tree);
+        // a navigation list has no per-row accept / reject decision
+        Assert.DoesNotContain("\"accept:0\"", tree);
+        Assert.DoesNotContain("\"reject:0\"", tree);
+        // ... and no apply button, because there is nothing to write
+        Assert.DoesNotContain("\"apply\"", tree);
+    }
+
+    /// <summary>
+    /// Activating a Connection Check row yields the two host operations the user
+    /// asked for: select the RTL Hierarchy node, and select the access.
+    ///
+    /// <para>
+    /// The hierarchy selection is transported as (base file, instance path
+    /// chain) - the tree's own scheme - so the client resolves it against the
+    /// tree it already holds instead of the server sending a node index.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Event_ConnectionCheckActivation_ReturnsHierarchyAndRevealActions()
+    {
+        (string uri, string text) = WriteTraceModule("ui_cc_event.sv");
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        JsonElement opened = Request(handler, "rtl/ui/open", new
+        {
+            kind = "snippetForm",
+            snippet = "connectionCheck",
+            textDocument = new { uri },
+            position = new { line = TraceSignalLine, character = TraceSignalCharacter },
+        });
+        string panelId = opened.GetProperty("panelId").GetString()!;
+
+        JsonElement result = Request(handler, "rtl/ui/event",
+            new { panelId, kind = "key", key = "Enter" });
+
+        JsonElement actions = result.GetProperty("hostActions");
+        List<string> kinds = Actions(actions);
+        Assert.Contains("selectHierarchyNode", kinds);
+        Assert.Contains("reveal", kinds);
+
+        foreach (JsonElement action in actions.EnumerateArray())
+        {
+            if (action.GetProperty("kind").GetString() != "selectHierarchyNode") continue;
+            // The chain is always present (empty for a top-level access), so the
+            // client never has to treat "no chain" as a different shape.
+            Assert.Equal(JsonValueKind.Array,
+                action.GetProperty("instancePathSegments").ValueKind);
+            Assert.False(string.IsNullOrEmpty(action.GetProperty("uri").GetString()));
+        }
     }
 
     /// <summary>An unknown form kind is reported, not thrown.</summary>

@@ -332,6 +332,81 @@ public class UiSelectionFormControllerTests
     }
 
     /// <summary>
+    /// A NAVIGATION list (Connection Check) uses the same form: clicking a row or
+    /// pressing Enter performs the row's host operations instead of deciding it.
+    ///
+    /// <para>
+    /// This is the whole point of the two hooks: the interaction model stays one
+    /// implementation, so a list you jump from behaves exactly like a form you
+    /// apply (same keys, same selection, same wire shape) without a second
+    /// controller.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void NavigationList_ClickOrEnterPerformsTheRowAction()
+    {
+        List<int> activated = new();
+        UiSelectionForm form = new()
+        {
+            Title = "trace",
+            Rows = new[]
+            {
+                new UiSelectionRow { Key = "0", Label = "DRIVER   assign" },
+                new UiSelectionRow { Key = "1", Label = "RECEIVER used" },
+            },
+            RenderRow = (row, _) => "rendered:" + row.Key,
+            Activate = (index, key) =>
+            {
+                activated.Add(index);
+                return new[]
+                {
+                    new HostAction { Kind = "reveal", Uri = "file:///a.sv", Line = index },
+                };
+            },
+        };
+        UiSelectionFormController controller = new(form);
+
+        // The row renders through RenderRow, not as ".port(value) -> candidate".
+        List<string> texts = Texts(controller.Build());
+        Assert.Contains("rendered:0", texts);
+        Assert.DoesNotContain(texts, t => t.Contains("->"));
+
+        // Enter activates the selected row (there is nothing to apply).
+        UiActionResult entered = controller.Handle(new UiEvent { Kind = "key", Key = "Enter" });
+        Assert.Equal(new[] { 0 }, activated);
+        Assert.Contains(entered.HostActions, a => a.Kind == "reveal");
+        Assert.DoesNotContain(entered.HostActions, a => a.Kind == "closePanel");
+
+        // Clicking a row activates THAT row, and the list stays open.
+        UiActionResult clicked = controller.Handle(new UiEvent { Kind = "click", NodeId = "select:1" });
+        Assert.Equal(new[] { 0, 1 }, activated);
+        Assert.Equal(1, controller.SelectedIndex);
+        Assert.Contains(clicked.HostActions, a => a.Kind == "reveal");
+
+        // A navigation list offers no accept / reject decision per row.
+        Assert.DoesNotContain(Flatten(controller.Build()), n => n.Id == "accept:0");
+        Assert.DoesNotContain(Flatten(controller.Build()), n => n.Id == "reject:0");
+    }
+
+    /// <summary>
+    /// A form that is NOT a navigation list keeps the old behaviour: a row click
+    /// only selects, and Enter applies.
+    /// </summary>
+    [Fact]
+    public void DecisionForm_StillSelectsOnClickAndAppliesOnEnter()
+    {
+        List<KeyValuePair<string, IReadOnlyDictionary<string, string?>>> applied = new();
+        UiSelectionFormController controller = new(CreateForm(applied), resolveIndex: () => 0);
+
+        controller.Handle(new UiEvent { Kind = "click", NodeId = "select:1" });
+        Assert.Equal(1, controller.SelectedIndex);
+        Assert.Empty(applied);
+
+        UiActionResult result = controller.Handle(new UiEvent { Kind = "key", Key = "Enter" });
+        Assert.Contains(result.HostActions, a => a.Kind == "applyTextEdits");
+    }
+
+    /// <summary>
     /// Group annotations become comment rows and are NOT selectable, so Up / Down
     /// always lands on a value (the desktop window's behaviour).
     /// </summary>

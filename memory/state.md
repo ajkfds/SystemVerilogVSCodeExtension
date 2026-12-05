@@ -1,7 +1,7 @@
 # 現在の状態
 
-- 最終更新: `// @project` ノードの赤ラベル / wrapper の menu・snippet 追加例 /
-  行フォームの一般化 (`UiSelectionFormController`)
+- 最終更新: `AutoConnect` の `Snippets` 配下への移動と
+  **Connection Check** (`Snippets.ConnectionCheck`) の実装
 
 ## このリポジトリの現在地
 
@@ -16,7 +16,7 @@
 - **動く状態**: `dotnet build` は成功する (警告のみ)。拡張は F5 で起動し、wrapper を stdio で spawn する。
   直近の build 確認時に `MSB3027` / `MSB3021` が出たのは、起動中のサーバ / Visual Studio が
   DLL をロックしていたため。コードのエラーではない。
-- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **343 件合格**。
+- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **348 件合格**。
   実パーサを駆動する一部のテストは `CodeEditor2VerilogPlugin` (別リポジトリ) を必要とするため、
   `.csproj` の `PluginVerilogAvailable` で存在を検出し、無い場合はそのファイルを
   `<Compile Remove>` してビルドから外す (以前は 31 件の `CS0246` でビルド自体が失敗していた)。
@@ -58,12 +58,50 @@
 - フォームは **`UiSelectionForm`** (Title / Subtitle / Rows / Apply コールバック) で記述する。
   row は `UiSelectionRow` (Key / Label / Direction / Group / CurrentValue / Candidates /
   KeepsExistingValue)。**Key が apply の dictionary キー**。
+- **2 種類の行がある**。増やしたのは「意味」だけで、対話モデルは 1 つのまま:
+  - **decision 行** (autoConnect / portConnectionCreate): accept / reject / apply。
+  - **navigation 行** (connectionCheck): 行が行き先。`UiSelectionForm.Activate` を
+    設定すると、クリック / Enter が**その行の HostAction** を返し、accept / reject
+    ボタンと apply ボタンは描かれない。`RenderRow` で行の文言も差し替える。
+    閉じない (複数行を見比べるため)。
 - 新しい snippet が行フォームを持ちたい時は
   **`SystemVerilogCore.Snippets.SnippetFormBuilder.Describe(...)`** に足す。
   クライアントは `rtl/ui/open` の `kind: "snippetForm"` + `snippet: <id>` を渡すだけ
   (webview のコードは増えない)。
-- 実装済み: `portConnectionCreate` (Fill Port Connections)。
-  拡張のコマンドは `systemverilogLsp.snippet.portConnectionsForm`。
+- 実装済み: `portConnectionCreate` (Fill Port Connections) /
+  `connectionCheck` (Connection Check)。拡張のコマンドは
+  `systemverilogLsp.snippet.portConnectionsForm` / `...connectionCheckForm`。
+
+### ツールの置き場所 (確定)
+
+- エディタのツールは**すべて `SystemVerilogCore.Snippets` 配下**に置く。
+  `AutoConnect` も `Snippets.AutoConnect` に移した (`SnippetFormBuilder` が
+  `AutoConnect.AutoConnectBuilder` を snippets 名前空間から参照する必要があり、
+  別名前空間だと「別サブシステム」に見えていた)。型名は変えていない。
+
+### Connection Check (driver / receiver の階層横断トレース)
+
+- 実装: **`SystemVerilogCore.Snippets.ConnectionCheck`**
+  (`ConnectionCheckBuilder` / `ConnectionCheckModel` / `ConnectionCheckFormController`)。
+- トレースの根拠は **パーサの `AssignedReferences` / `UsedReferences`**。
+  LSP の `textDocument/references` と同じデータなので、「参照を検索」と
+  食い違わない。宣言位置 (`DefinedReference`) は除外する。
+- 階層を越えるのは **port connection** 経由: `ModuleInstantiation.PortConnection`
+  の式が対象 signal を指していれば、子の `Port.DataObject` を同じ signal として
+  再帰する。`(block, dataObject)` の参照同一性で訪問済みを持つので、
+  同じ net を複数の port に繋いでも停止する。
+- 行は **`InstancePath` + `InstancePathSegments` / `BaseUri`** を持つ。
+  これは `rtl/hierarchy` の `parentUri` / `instancePathSegments` と同じ住所系。
+- 行のクリック / Enter は **HostAction 2 つ**: `selectHierarchyNode`
+  (ツリーのノードを選ぶ) + `reveal` (駆動 / 受領箇所へ飛ぶ)。索引ではなく
+  名前チェーンを送るのは、兄弟の挿入で別ノードを指さないため。
+- クライアント側: `uiView.js` が `selectHierarchyNode` を
+  `systemverilogLsp.selectHierarchyNode` に転送し、**`hierarchy.js` の
+  `findNode(baseUri, segments)`** がツリーを辿って `view.reveal` する。
+  フォームはツリーの作り方を知らない (二重実装を作らない)。
+- `ToolMenuCatalog` の `connectionCheck` は **`DesktopOnly` を外した**
+  (トレースが UI フリーになり、結果は両ホストが描ける行フォームになったため)。
+  有効判定は `SnippetProvider.HasDataObjectAt` (ツール本体と同じ規則)。
 
 ### クロスプロジェクトノードの見た目
 
@@ -114,11 +152,14 @@
 
 ## 未解決 / 注意が必要な点
 
-- **テストの 2 層構造**: デスクトップエディタ非依存の 343 件は常に動く。実パーサ依存の層
+- **テストの 2 層構造**: デスクトップエディタ非依存の 348 件は常に動く。実パーサ依存の層
   (`SvTestsParserTests` / `ParserBackedAdapterTests` / `VerilogTreeBuilderTests` / `SimulationSetupTests` /
-  `UiControllerRoundTripTests` ほか計 25 ファイル) は `CodeEditor2VerilogPlugin` が無いと
-  **コンパイル対象から外れる**ため、このリポジトリ単体では**検証されない**。
+  `UiControllerRoundTripTests` / `ConnectionCheckTests` ほか計 26 ファイル) は
+  `CodeEditor2VerilogPlugin` が無いと **コンパイル対象から外れる**ため、
+  このリポジトリ単体では**検証されない**。
   デスクトップ側のチェックアウトと一緒に回す運用を決める必要がある。
+  **`ConnectionCheckTests` はこの層**: 階層横断トレース (子モジュールの driver を
+  port connection 越しに見つける) は実パーサでしか確かめられない。
 - `RuleSetTests.IsRuleFilePath_AcceptsBothSpellings` は `#if PLUGIN_VERILOG_UNAVAILABLE` で
   実質スキップされる (対象の `IsRuleFilePath` が plugin 側にあるため)。
   `SystemVerilogCore` に移せるなら移すのが本筋。
@@ -138,21 +179,32 @@
 
 ## Next Steps
 
-1. **`// @project` ノードの赤ラベルを実機で確認する**。自動テストは `labelStyle` の
+1. **Connection Check を実機で確認する**。自動テストは「行が出る」「HostAction が 2 つ出る」
+   までしか見ていない。VS Code で信号にカーソルを置いて実行し、
+   (a) driver / receiver の行が並ぶ (b) 行をクリックすると RTL Hierarchy の該当ノードが
+   選択され、同時にエディタが駆動 / 受領箇所へ飛ぶ、を確認する。
+   `selectHierarchyNode` は `view.reveal(..., { expand: true })` で祖先を開くので、
+   折りたたまれた深いノードでも届くはず — 実機で確かめる。
+2. **`// @project` ノードの赤ラベルを実機で確認する**。自動テストは `labelStyle` の
    受け渡しまでしか見ていない (VS Code の描画は GUI でしか確かめられない)。
    multi-root で 2 project を開き、`MODULE // @project <folder>` の行だけが赤くなること、
    同じツリー内の他ノードが黒いままであることを見る。
-2. `LspHandler.Unimplemented.cs` のうち本当に空な 6 つ (`codeAction` / `codeLens` /
+3. `LspHandler.Unimplemented.cs` のうち本当に空な 6 つ (`codeAction` / `codeLens` /
    `inlayHint` / `onTypeFormatting` / `completionItem/resolve` / `executeCommand`) を、
    拡張が既に provider 登録済みのものから順に実装する。
-3. 実パーサ依存の 25 テストファイルを回す運用を決める (デスクトップのチェックアウトを
+4. 実パーサ依存の 26 テストファイルを回す運用を決める (デスクトップのチェックアウトを
    並べた状態で `-p:PluginVerilogAvailable=true` を CI で回す、など)。
-4. `RuleSetTests.IsRuleFilePath` の対象を `SystemVerilogCore` へ移せるか検討する
+5. `RuleSetTests.IsRuleFilePath` の対象を `SystemVerilogCore` へ移せるか検討する
    (移せれば実質スキップが 1 件減る)。
-5. 名前空間分離の実地確認: 同名 module を持つ 2 つの workspace folder を multi-root で開き、
+6. 名前空間分離の実地確認: 同名 module を持つ 2 つの workspace folder を multi-root で開き、
    (a) 衝突しない (b) `// @project` 無しでは `unfound module` (c) `// @project` 付きで解決、
    を確認する。
-6. `testRtl/` (git 管理外の作業用フォルダ) の扱いを決める。
-7. `snippetForm` の適用後テキストを実機で確認する (自動テストは「1 編集 + closePanel」まで)。
+7. `testRtl/` (git 管理外の作業用フォルダ) の扱いを決める。
+8. `snippetForm` の適用後テキストを実機で確認する (自動テストは「1 編集 + closePanel」まで)。
    `portConnectionCreate` の行フォームは `plainText` を書くので、tab stop は残らない。
    必要なら「フォーム適用後もタブストップを残す」版を検討する。
+9. **Connection Check のトレース範囲**: 現状は **port connection** だけを辿る。
+   未対応は (a) `// @scope` の仮想スコープ越しの参照 (b) interface / modport 経由
+   (c) 名前だけ一致する別 signal を誤って繋ぐ可能性 (式のテキスト一致で判定しているため)。
+   (c) は `ConnectsTo` が識別子境界を見ているので実害は小さいが、
+   式の構造を辿る版に置き換えられるならその方が正確。

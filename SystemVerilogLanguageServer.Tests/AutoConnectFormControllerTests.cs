@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
-using SystemVerilogCore.AutoConnect;
+using SystemVerilogCore.Snippets.AutoConnect;
 using SystemVerilogCore.Ui;
 using SystemVerilogLanguageServer.Server;
 using Xunit;
