@@ -1,0 +1,20 @@
+{
+  "Name": "SystemVerilogVSCodeExtension.rtlEditor",
+  "LastUpdate": "2026-12-06T20:03:30.8225998+09:00",
+  "ProjectSetups": [
+    {
+      "Name": "SystemVerilogVSCodeExtension",
+      "RootPath": "D:\\Document\\SystemVerilogVSCodeExtension",
+      "LocalFileCasheEnable": false,
+      "LocalFileCashePath": "c:\\temp",
+      "ProjectProperties": {
+        "Verilog": {
+          "ID": "Verilog",
+          "test": "verilogTest",
+          "CompileOption": ""
+        }
+      }
+    }
+  ],
+  "AbsolutePath": "D:\\Document\\SystemVerilogVSCodeExtension\\SystemVerilogVSCodeExtension.rtlEditor.sln.json"
+}
