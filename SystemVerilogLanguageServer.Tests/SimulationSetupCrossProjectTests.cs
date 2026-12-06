@@ -133,11 +133,29 @@ public class SimulationSetupCrossProjectTests : IDisposable
         LspHandler handler = CreateHandler();
         string text = SimulationSetupText(handler, topPath, "top");
 
-        // The root's own top stays bare; the referenced project's tops carry its
-        // name and the instance path they were entered at.
-        Assert.Contains("top: top", text);
-        Assert.Contains("projB:B0 (top.u_b0)", text);
-        Assert.Contains("projB:B1 (top.u_b1)", text);
+        // One section per project, each with its own root, and both of the
+        // referenced project's tops inside its own section.
+        Assert.Contains("=== projA (root) ===", text);
+        Assert.Contains("=== projB ===", text);
+        Assert.Contains("root: " + _rootA, text);
+        Assert.Contains("root: " + _rootB, text);
+
+        string projectBSection = SectionOf(text, "=== projB ===");
+        Assert.Contains("top: B0 (top.u_b0)", projectBSection);
+        Assert.Contains("B1 (top.u_b1)", projectBSection);
+    }
+
+    /// <summary>
+    /// The text from <paramref name="header"/> up to the next project header, so a
+    /// test can assert that a line belongs to THAT project rather than merely
+    /// appearing somewhere in the answer.
+    /// </summary>
+    private static string SectionOf(string text, string header)
+    {
+        int start = text.IndexOf(header, StringComparison.Ordinal);
+        Assert.True(start >= 0, "section '" + header + "' is missing from:\n" + text);
+        int next = text.IndexOf("=== ", start + header.Length, StringComparison.Ordinal);
+        return next < 0 ? text.Substring(start) : text.Substring(start, next - start);
     }
 
     /// <summary>
@@ -163,8 +181,12 @@ public class SimulationSetupCrossProjectTests : IDisposable
         LspHandler handler = CreateHandler();
         string text = SimulationSetupText(handler, topPath, "top");
 
-        Assert.Contains("b0.sv", text);
-        Assert.Contains("b1.sv", text);
+        // Each file is listed in the referenced project's OWN section, under its
+        // own root.
+        string projectBSection = SectionOf(text, "=== projB ===");
+        Assert.Contains("b0.sv", projectBSection);
+        Assert.Contains("b1.sv", projectBSection);
+        Assert.Contains("files (2):", projectBSection);
     }
 
     /// <summary>
@@ -189,7 +211,42 @@ public class SimulationSetupCrossProjectTests : IDisposable
         LspHandler handler = CreateHandler();
         string text = SimulationSetupText(handler, topPath, "top");
 
-        Assert.Contains("projB:B0 (top.u_b0_a)", text);
-        Assert.Contains("projB:B0 (top.u_b0_b)", text);
+        string projectBSection = SectionOf(text, "=== projB ===");
+        Assert.Contains("top: B0 (top.u_b0_a)", projectBSection);
+        Assert.Contains("B0 (top.u_b0_b)", projectBSection);
+    }
+
+    /// <summary>
+    /// The projects are SEPARATE sections, each under its own root: the two
+    /// workspace folders have different roots, so one merged file list could not
+    /// say which project a path came from.
+    /// </summary>
+    [Fact]
+    public void TheTwoProjectsAreSeparateSectionsWithTheirOwnRoots()
+    {
+        File.WriteAllText(Path.Combine(_rootB, "b0.sv"), "module B0; endmodule\n");
+
+        const string topText =
+            "module top;\n" +
+            "  B0 // @project projB\n" +
+            "  u_b0();\n" +
+            "endmodule\n";
+        string topPath = Path.Combine(_rootA, "top.sv");
+        File.WriteAllText(topPath, topText);
+
+        LspHandler handler = CreateHandler();
+        string text = SimulationSetupText(handler, topPath, "top");
+
+        string projectASection = SectionOf(text, "=== projA (root) ===");
+        string projectBSection = SectionOf(text, "=== projB ===");
+
+        // Each section carries its own root ...
+        Assert.Contains("root: " + _rootA, projectASection);
+        Assert.Contains("root: " + _rootB, projectBSection);
+        // ... and its own files, so a path is never ambiguous.
+        Assert.Contains("top.sv", projectASection);
+        Assert.DoesNotContain("b0.sv", projectASection);
+        Assert.Contains("b0.sv", projectBSection);
+        Assert.DoesNotContain("top.sv", projectBSection);
     }
 }

@@ -127,9 +127,34 @@
   2 つ目の path が飛ばされる (`CountExternalEntryInstances`)。
 - `TopName` / `TopFile` は **先頭 entry point の読み取り専用 convenience**
   (host の "top: ..." 表示用)。全 top が要る時は `EntryPoints` を読む。
-- 表示 (`LspHandler.BuildSimulationSetupText`) は **全 project の top を列挙**:
-  root は bare (`top`)、参照先は `projB:B0 (top.u_b0)`。
-  file list は従来どおり `GetAllFiles()` (参照先が先)。
+- 表示 (`LspHandler.BuildSimulationSetupText`) は **project ごとにセクション化**:
+  ```
+  === projA (root) ===
+  root: <projA の絶対パス>
+  top: top
+
+  files (1):
+    <projA>/top.sv
+
+  === projB ===
+  root: <projB の絶対パス>
+  top: B0 (top.u_b0)
+       B1 (top.u_b1)
+
+  files (2):
+    <projB>/b0.sv
+    <projB>/b1.sv
+  ```
+  **project ごとに root が違う**ので、1 つの merged list にすると
+  「どのパスがどの project のものか」が復元できなかった。
+  section の中身は **その project 自身の** `EntryPoints` / `Files` /
+  `IncludePaths` / `UnfoundModules` (従来の `GetAllFiles()` は参照先を先に
+  並べた 1 本のリストで、project 境界が失われていた)。
+  並びは root が先頭、以降は `ExternalProjectReferences` の深さ優先。
+  `ProjectSetups` にしか居ない project (package / class 経由) は末尾に足す。
+- `InMemoryProject.SetPluginRootPath` が `RootPath` を設定していなかったのを修正。
+  継承元の `RootPath` が空のままだと project の絶対 root が出せない
+  (`IVerilogProject.GetAbsolutePath("")` が null になる)。
 
 ### Property メニューはフォーム (確定)
 
