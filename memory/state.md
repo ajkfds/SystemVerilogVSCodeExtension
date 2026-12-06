@@ -1,7 +1,7 @@
 # 現在の状態
 
-- 最終更新: RTL Hierarchy の **Property メニューをフォーム化**
-  (AutoConnect と同じ行フォーム機構に載せた)
+- 最終更新: Simulation Setup を **project 横断で正しく集める**ようにした
+  (参照先 project の top を複数持てるようにした)
 
 ## このリポジトリの現在地
 
@@ -102,6 +102,34 @@
 - `ToolMenuCatalog` の `connectionCheck` は **`DesktopOnly` を外した**
   (トレースが UI フリーになり、結果は両ホストが描ける行フォームになったため)。
   有効判定は `SnippetProvider.HasDataObjectAt` (ツール本体と同じ規則)。
+
+### Simulation Setup は project を跨ぐ (確定)
+
+- `SystemVerilogCore.Data.SimulationSetup` は **project を跨ぐ 1 つの compile**。
+  `RootSetup.ProjectSetups` が project ごとに 1 setup を持ち、
+  `ExternalProjectReferences` が「どの setup がどの setup を参照するか」(edge) を持つ。
+- **top は edge ではなく project (setup) に持つ**: `SimulationSetup.EntryPoints`
+  (`EntryPoint` = `TopName` / `TopFile` / `InstancePath` のリスト)。
+  project A が project B の **別々の file の別々の module** を top として instance できる:
+  ```
+  B0 // @project B
+  u_b0();
+  B1 // @project B
+  u_b1();
+  ```
+  B は 1 つの compile unit (setup は共有) で、**entry point は 2 つ**。
+  以前は `TopName` / `TopFile` が単数で、しかも edge 側にも `InstancePath` を
+  複製していたため、2 つ目以降の top が黙って落ちていた。
+- `ExternalProjectReference` は **top を持たない** (Project と Setup だけ)。
+  持たせると edge と setup が食い違う。
+- **memoise の guard は `EntryPoints.Count`**: instance path 依存の情報なので、
+  entry point を足しただけの walk を「何も足していない」と memoise すると
+  2 つ目の path が飛ばされる (`CountExternalEntryInstances`)。
+- `TopName` / `TopFile` は **先頭 entry point の読み取り専用 convenience**
+  (host の "top: ..." 表示用)。全 top が要る時は `EntryPoints` を読む。
+- 表示 (`LspHandler.BuildSimulationSetupText`) は **全 project の top を列挙**:
+  root は bare (`top`)、参照先は `projB:B0 (top.u_b0)`。
+  file list は従来どおり `GetAllFiles()` (参照先が先)。
 
 ### Property メニューはフォーム (確定)
 
@@ -323,3 +351,12 @@
 14. **Property フォームを実機で確認する**: 自動テストは行の内容と
     「accept/reject/apply が出ないこと」まで。パネルの見た目と、
     RTL Hierarchy から file を開かずに Property を出せることは GUI で確かめる。
+15. **Simulation Setup の project 横断を実機で確認する**: 自動テストは
+    `SimulationSetupCrossProjectTests` の 4 件 (2 module / 別 file / 同一 module 2 回) で
+    top 行と file list まで。実機では multi-root で 2 project を開き、
+    (a) `top:` 行に参照先の top が project 名付きで並ぶ
+    (b) file list に参照先 project の file が入る、を確かめる。
+16. **`ExternalProjectReference.InstancePath` を消した影響**: 旧 API は
+    edge 1 本につき path 1 本だった。backend (simulator 連携) が library 境界を
+    path で決めている場合、`EntryPoints` の `InstancePath` に読み替える必要がある。
+    desktop 側 (別リポジトリ) も同じ。
