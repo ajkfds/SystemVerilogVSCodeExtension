@@ -1,8 +1,8 @@
 # 現在の状態
 
-- 最終更新: **RtlEditor 互換を破棄**し、`Documents` と `Projects` の
-  「実装が 1 つだけ / 0 個」のインターフェースを具象型に畳んだ。
-  `testRtl/` を追跡対象にし、実機確認手順を `testRtl/README.md` に固定した。
+- 最終更新: **Cadence SKILL 対応を開始**。`SystemVerilogCore/Skill/` に
+  Lexer と Parser を新設した (補完はまだ入れていない)。
+  設計と現状は **`memory/skill_support.md`**。
   `dotnet build` 0 エラー、テスト **387 件合格**。
 
 ## このリポジトリの現在地
@@ -104,6 +104,22 @@
 - `ToolMenuCatalog` の `connectionCheck` は **`DesktopOnly` を外した**
   (トレースが UI フリーになり、結果は両ホストが描ける行フォームになったため)。
   有効判定は `SnippetProvider.HasDataObjectAt` (ツール本体と同じ規則)。
+
+### Cadence SKILL 対応 (進行中)
+
+- **目的**: verilogout したネットリストを使い、analog 向け OCEAN script
+  (`.il`) を**階層補完つき**で書く。RTL Hierarchy は**不要**、対象は
+  **スタンドアロンの `.il`**。
+- **重要な発見**: 「`I0.` でメンバー補完」は既存の Verilog 側
+  (`CompletionContext.AppendSubElements`) が**すでにやっている**。
+  SKILL 用にパーサを書き直す必要はなく、**新規は `.il` の字句/スコープ解析と
+  「SKILL 変数 → Verilog インスタンス」の橋渡しだけ**。
+- **今回の実装**: `SystemVerilogCore/Skill/` に
+  `SkillLexer` / `SkillParser` / `SkillToken` / `SkillSyntax`。
+  **補完はまだ入れていない** (LSP から呼ばれていない)。
+- **未確定**: SKILL 変数名とネットリストのインスタンス名の**対応規則**。
+  実例をもらって `NetlistBridge` を設計する。
+- 詳細は **`memory/skill_support.md`**。
 
 ### インターフェースは「2 つ目の実装」がある時だけ (確定)
 
