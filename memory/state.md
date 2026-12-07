@@ -1,13 +1,11 @@
 # 現在の状態
 
-- 最終更新: **RtlEditor2 を破棄した前提で interface を棚卸しした**。
-  設定 (`IVerilogParserSettings` / `IVerilogProjectSettings`)、include
-  (`IVerilogIncludeFile` / `IVerilogIncludeFileFactory`)、ツリー
-  (`IVerilogItemTree` / `IVerilogItem` / `IVerilogItemList`)、
-  キャッシュ 4 種、死んでいた 2 つ (`IVerilogDiagnosticLog` /
-  `IParsedDocumentMessagesProvider`) を削除。詳細は下の
-  「インターフェースは…」。
+- 最終更新: **パーサの重複の段階 A を完了**。LSP に残っていた
+  2 つ目のパーサ `LightweightParser` (640 行) を削除した (到達不能だった)。
+  詳細は下の「パーサの重複を解消した」。
   `dotnet build` 0 エラー、テスト **422 件合格**。
+- 直前: RtlEditor2 を破棄した前提で interface を棚卸しし、12 個削除。
+  詳細は下の「インターフェースは…」。
 - 進行中: **Cadence SKILL 対応**。`SystemVerilogCore/Skill/` に
   Lexer と Parser を新設した (補完はまだ入れていない)。
   設計と現状は **`memory/skill_support.md`**。
@@ -176,6 +174,43 @@
   「バッファを持つ型」と「持たない型」の区別を壊すので保留。
   代わりに**キャッシュ系 4 契約をこの 1 本に統合**し、
   `as IVerilogSourceFileInstanceCache` のようなキャストを全廃した。
+
+### パーサの重複を解消した (段階 A 完了)
+
+- **`LightweightParser` (640 行) を削除**。パーサが `pluginVerilog` に
+  あった時代に「LSP から参照できない」ため自前で書いたもの。Core に
+  移った後も「念のため」残っていたが、**2 つの入口とも到達不能**だった:
+  - `BuildSymbolsLightweight` は `ParseSystemVerilog` が null か
+    `Root == null` を返した時だけ呼ばれる。`ParseEngine` が null を返すのは
+    `text == null` / `file == null` だけで、呼び出し側はどちらも非 null。
+    `VerilogParser` は `ParsedDocument.Root` を必ず設定してから返す。
+  - `GetTokens` のフォールバックは「本物が色スパンを付けなかった」時だけ
+    走る = パーサが「塗るものが無い」と判断した時。そこで別スキャナで
+    塗り直すと**パース結果と食い違う**だけだった。
+- 一緒に消えた型: `ParseResult` / `SymbolInfo` / `ReferenceInfo` /
+  `DiagnosticInfo` / `Scope` / `ScopeKind` / `MemberKind` /
+  `SystemVerilogNamedElementKindLocal`、および `KindTo*` マッピング。
+- **`TokenTypes` / `TokenInfo` は残した**。これは
+  `textDocument/semanticTokens` の**ワイヤ語彙** (`rtl/theme` の legend と
+  トークン列が同じ語彙で表現される) であって、スキャナの一部ではない。
+  ファイル名も `SemanticTokenTypes.cs` に改名。
+- 合計 **768 行削除 / 85 行追加**。ビルド 0 エラー、テスト 422 件合格。
+
+### パーサの重複: 残り (段階 B / C、未着手)
+
+- **段階 B**: `ISystemVerilog*` 系 6 interface を Core の
+  `Verilog.*` に寄せる。`InMemoryElement` は `Source` プロパティに
+  本物の `INamedElement` を抱えており、LSP 側の型は「運搬用の殻」でしかない。
+  ただしテストが `AddSymbol(ISystemVerilogNamedElement)` を 8 箇所で使う
+  (`AdapterBehaviorTests` / `LspHandlerEndToEndTests` / `UnitTest1`)。
+  これは「本物のパーサを通さずシンボルを注入する」フックで、
+  `_manualSymbols` フラグが `EnsureBuilt` を止める仕組みもこれ前提。
+  **テストフックの設計をやり直す必要がある**。
+- **段階 C**: 参照の二重管理。`AppendReferences` と
+  `InMemoryElement.ResolveDeclaration` を廃し、`WordReference` の
+  `AssignedReferences` / `UsedReferences` を直接使う。
+  `textDocument/references` と `ConnectionCheck` が同じデータ源になる
+  (設計方針と一致)。
 - **設定契約を畳んだ理由**: `IVerilogParserSettings` と
   `IVerilogProjectSettings` が 2 つあったのは「パーサが別アセンブリにあり、
   UI フリー側からパーサ型 (`SystemTaskParsers` / `SystemFunctions` /
