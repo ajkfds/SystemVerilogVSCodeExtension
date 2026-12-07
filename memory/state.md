@@ -1,9 +1,12 @@
 # 現在の状態
 
-- 最終更新: **パーサの重複の段階 A を完了**。LSP に残っていた
-  2 つ目のパーサ `LightweightParser` (640 行) を削除した (到達不能だった)。
+- 最終更新: **パーサの重複の段階 A と C を完了**。A は 2 つ目のパーサ
+  `LightweightParser` (640 行) の削除、C は参照の名前引き直しの廃止
+  (`textDocument/references` と `ConnectionCheck` が同じデータ源になった)。
   詳細は下の「パーサの重複を解消した」。
   `dotnet build` 0 エラー、テスト **422 件合格**。
+- 残りは **段階 B** (`ISystemVerilog*` 系 6 interface の Core への統合)。
+  テストのシンボル注入フックの設計をやり直す必要がある。
 - 直前: RtlEditor2 を破棄した前提で interface を棚卸しし、12 個削除。
   詳細は下の「インターフェースは…」。
 - 進行中: **Cadence SKILL 対応**。`SystemVerilogCore/Skill/` に
@@ -206,11 +209,20 @@
   これは「本物のパーサを通さずシンボルを注入する」フックで、
   `_manualSymbols` フラグが `EnsureBuilt` を止める仕組みもこれ前提。
   **テストフックの設計をやり直す必要がある**。
-- **段階 C**: 参照の二重管理。`AppendReferences` と
-  `InMemoryElement.ResolveDeclaration` を廃し、`WordReference` の
-  `AssignedReferences` / `UsedReferences` を直接使う。
-  `textDocument/references` と `ConnectionCheck` が同じデータ源になる
-  (設計方針と一致)。
+- ~~**段階 C**: 参照の二重管理~~ → **完了** (`d826093`)。
+  `InMemoryElement` がパーサの解決結果 (`Declaration`) を持つようにし、
+  `ResolveDeclaration` / `FindReferences` から**名前引き直しを廃止**した。
+  以前は `FindDeclarationByName` → `FindDeclarationProjectWide` で
+  名前一致していたため、スコープの違う同名 signal や別ファイルの宣言を
+  区別できなかった (テストが 1 ファイル 1 名の例だけだったので露見せず)。
+  これで `textDocument/references` と `ConnectionCheck` が
+  **同じデータ源** (`DataObject.UsedReferences` / `AssignedReferences`) に
+  なった (設計方針と一致)。
+  副作用として判明したこと: `AppendReferences` が宣言要素を
+  **二重に作っていた** (`BuildSymbolsFromParsedDocument` が既にメンバー分を
+  登録済み)。参照は 2 つ目の要素にリンクされ、クエリが見る 1 つ目には
+  何も付いていなかった。既存要素を再利用する形に修正。
+  `FindDeclarationProjectWide` は呼び出し元が消えたので削除。
 - **設定契約を畳んだ理由**: `IVerilogParserSettings` と
   `IVerilogProjectSettings` が 2 つあったのは「パーサが別アセンブリにあり、
   UI フリー側からパーサ型 (`SystemTaskParsers` / `SystemFunctions` /
