@@ -171,7 +171,22 @@ public sealed class WrapperContributionExampleTests
 
         public bool IsSystemVerilog => true;
 
-        public SystemVerilogCore.Projects.IVerilogItemList? ChildItems => null;
+        // The write side of the parse result and the instance table: this stub
+        // has no buffer to fill and no instances, so the writes are no-ops.
+        public void SetVerilogParsedResult(SystemVerilogCore.Parsing.IParsedDocument parsedDocument)
+        {
+        }
+
+        public void RegisterInstanceParsedDocument(
+            string instanceKey, SystemVerilogCore.Parsing.IParsedDocument parsedDocument)
+        {
+        }
+
+        public void ClearInstanceParsedDocuments()
+        {
+        }
+
+        public object? FindInstanceItem(string name) => null;
 
         public void PrepareVerilogTextDocument(string text)
         {

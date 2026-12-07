@@ -1,8 +1,12 @@
 # 現在の状態
 
-- 最終更新: **設定契約を 1 つに畳んだ**。`IVerilogParserSettings` と
-  `Projects.IVerilogProjectSettings` を削除し、`VerilogProjectSettings` を
-  直接名指しする形にした (理由と影響は下の「インターフェースは…」)。
+- 最終更新: **RtlEditor2 を破棄した前提で interface を棚卸しした**。
+  設定 (`IVerilogParserSettings` / `IVerilogProjectSettings`)、include
+  (`IVerilogIncludeFile` / `IVerilogIncludeFileFactory`)、ツリー
+  (`IVerilogItemTree` / `IVerilogItem` / `IVerilogItemList`)、
+  キャッシュ 4 種、死んでいた 2 つ (`IVerilogDiagnosticLog` /
+  `IParsedDocumentMessagesProvider`) を削除。詳細は下の
+  「インターフェースは…」。
   `dotnet build` 0 エラー、テスト **422 件合格**。
 - 進行中: **Cadence SKILL 対応**。`SystemVerilogCore/Skill/` に
   Lexer と Parser を新設した (補完はまだ入れていない)。
@@ -138,10 +142,40 @@
     `IVerilogSetupFileSettings` → `VerilogProjectSettings` のメソッド /
     `IVerilogParserSettings` + `Projects.IVerilogProjectSettings` →
     **`VerilogProjectSettings`**
+  - 実装 1 つ → 具象型 (**RtlEditor2 破棄後**): `IVerilogIncludeFile` +
+    `IVerilogIncludeFileFactory` → **`VerilogIncludeFile` /
+    `VerilogIncludeFileFactory`** / `IVerilogItemTree` + `IVerilogItem` +
+    `IVerilogItemList` → **`VerilogItemProject` / `VerilogItem`** /
+    `IVerilogSourceFileParseCache` + `IVerilogSourceFileInstanceCache` +
+    `IVerilogInstanceItemSource` + `IVerilogInstanceItemSourceProvider` →
+    **`IVerilogSourceFile` のメンバー**
   - 実装 **0 個** (死んでいた): `IVerilogColorPalette` /
     `IVerilogHierarchyNode` / `IVerilogSourceFileInstanceView` /
     `IVerilogInstanceRecorder` / `IVerilogPresentationNotifier` /
-    `IVerilogProjectResolver` / `IVerilogSerializableProjectSettings`
+    `IVerilogProjectResolver` / `IVerilogSerializableProjectSettings` /
+    `IVerilogDiagnosticLog` / `IParsedDocumentMessagesProvider`
+- **RtlEditor2 を破棄した**ので、以降「デスクトップ側の追従」は考慮しない。
+  これで「editor の `ITextFile` と衝突するから member 名を変える」
+  (`Id`→`ID`、`FileRelativePath`→`RelativePath`、`ChildItems`→`Items`) と
+  いう理由も**すべて無効**になった。ただし名前の変更はまだ行っていない
+  (機械的だが約 100 箇所。必要になったときにまとめて行う)。
+- **include と item tree を畳んだ理由**: `IVerilogIncludeFile` は
+  editor の `VerilogHeaderInstance` が別型だったため、同じ値を別名
+  (`IncludeId` / `IncludeParsedDocument`) で持つ必要があった。
+  唯一の実装が `VerilogIncludeFile` になったので契約ごと削除。
+  `IVerilogItemTree` / `IVerilogItem` / `IVerilogItemList` も同じ理由で、
+  ツリーが `Data.VerilogItem` に来た後は**クラスを包むだけ**だった
+  (`VerilogItemList.AddOrUpdate` が `IVerilogItem` を受けて
+  `VerilogItem` へキャストし直す、という無意味な往復があった)。
+  LSP 側の `InMemoryItemTree` は `VerilogItemProject` の
+  `FindByRelativePath` / `FindByName` の**2 つ目の実装**だったので削除。
+- **`IVerilogSourceFile` は残した**。理由は「単一継承の都合」:
+  唯一の実装 `InMemoryFile` は `VerilogItemFile` を継承しているので、
+  クラス化すると `VerilogItemFile` の派生にできない。畳むなら
+  `VerilogItemFile` にメンバーを足すことになるが、それは
+  「バッファを持つ型」と「持たない型」の区別を壊すので保留。
+  代わりに**キャッシュ系 4 契約をこの 1 本に統合**し、
+  `as IVerilogSourceFileInstanceCache` のようなキャストを全廃した。
 - **設定契約を畳んだ理由**: `IVerilogParserSettings` と
   `IVerilogProjectSettings` が 2 つあったのは「パーサが別アセンブリにあり、
   UI フリー側からパーサ型 (`SystemTaskParsers` / `SystemFunctions` /

@@ -1684,17 +1684,17 @@ public class WorkspaceHierarchyTests : IDisposable
         string expectedInstanceName, bool expectInstanceParse = false)
     {
         // Resolve the file the way the server does: by workspace-relative path
-        // through the project's own item tree contract.
+        // through the project's own item tree.
         InMemoryProject project = core.GetOrCreateProjectPublic("default") as InMemoryProject
             ?? throw new InvalidOperationException("the default project must exist");
-        SystemVerilogCore.Projects.IVerilogItem? item =
+        SystemVerilogCore.Data.VerilogItem? item =
             ((SystemVerilogCore.Projects.IVerilogProject)project).Items
                 .FindByRelativePath(relativePath);
         Assert.True(item != null, $"'{relativePath}' is not registered in the project");
 
-        // The instance source answers name lookups; a host without an item tree
-        // records the parse result itself (see IVerilogInstanceItemSourceProvider).
-        var source = Assert.IsAssignableFrom<SystemVerilogCore.Documents.IVerilogInstanceItemSource>(item);
+        // The source file answers name lookups for the instances it parsed.
+        SystemVerilogCore.Documents.IVerilogSourceFile source =
+            Assert.IsAssignableFrom<SystemVerilogCore.Documents.IVerilogSourceFile>(item);
         object? instance = source.FindInstanceItem(instanceName);
         Assert.True(instance != null,
             $"'{relativePath}' has no instance '{instanceName}'");
