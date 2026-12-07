@@ -161,7 +161,7 @@ public sealed class WrapperContributionExampleTests
 
         public ulong VerilogTextDocumentVersion => 1;
 
-        public SystemVerilogCore.Projects.IVerilogProjectSettings? ProjectSettings => null;
+        public SystemVerilogCore.Verilog.VerilogProjectSettings? ProjectSettings => null;
 
         public SystemVerilogCore.Projects.IVerilogProject? VerilogProject => null;
 

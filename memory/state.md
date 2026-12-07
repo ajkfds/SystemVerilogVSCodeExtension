@@ -1,9 +1,12 @@
 # 現在の状態
 
-- 最終更新: **Cadence SKILL 対応を開始**。`SystemVerilogCore/Skill/` に
+- 最終更新: **設定契約を 1 つに畳んだ**。`IVerilogParserSettings` と
+  `Projects.IVerilogProjectSettings` を削除し、`VerilogProjectSettings` を
+  直接名指しする形にした (理由と影響は下の「インターフェースは…」)。
+  `dotnet build` 0 エラー、テスト **422 件合格**。
+- 進行中: **Cadence SKILL 対応**。`SystemVerilogCore/Skill/` に
   Lexer と Parser を新設した (補完はまだ入れていない)。
   設計と現状は **`memory/skill_support.md`**。
-  `dotnet build` 0 エラー、テスト **387 件合格**。
 
 ## このリポジトリの現在地
 
@@ -18,7 +21,7 @@
 - **動く状態**: `dotnet build` は成功する (警告のみ)。拡張は F5 で起動し、wrapper を stdio で spawn する。
   直近の build 確認時に `MSB3027` / `MSB3021` が出たのは、起動中のサーバ / Visual Studio が
   DLL をロックしていたため。コードのエラーではない。
-- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **382 件合格**。
+- **テスト**: `dotnet test SystemVerilogLanguageServer.Tests/...csproj` で **422 件合格**。
   実パーサを駆動する一部のテストは `CodeEditor2VerilogPlugin` (別リポジトリ) を必要とするため、
   `.csproj` の `PluginVerilogAvailable` で存在を検出し、無い場合はそのファイルを
   `<Compile Remove>` してビルドから外す (以前は 31 件の `CS0246` でビルド自体が失敗していた)。
@@ -132,11 +135,36 @@
     `IVerilogPopupItem` → `VerilogLabel` /
     `IVerilogAutocompleteItem` + `VerilogSnippetCandidate` →
     `VerilogAutocompleteCandidate` (任意の `insertText` + 導出 `IsSnippet`) /
-    `IVerilogSetupFileSettings` → `VerilogProjectSettings` のメソッド
+    `IVerilogSetupFileSettings` → `VerilogProjectSettings` のメソッド /
+    `IVerilogParserSettings` + `Projects.IVerilogProjectSettings` →
+    **`VerilogProjectSettings`**
   - 実装 **0 個** (死んでいた): `IVerilogColorPalette` /
     `IVerilogHierarchyNode` / `IVerilogSourceFileInstanceView` /
     `IVerilogInstanceRecorder` / `IVerilogPresentationNotifier` /
     `IVerilogProjectResolver` / `IVerilogSerializableProjectSettings`
+- **設定契約を畳んだ理由**: `IVerilogParserSettings` と
+  `IVerilogProjectSettings` が 2 つあったのは「パーサが別アセンブリにあり、
+  UI フリー側からパーサ型 (`SystemTaskParsers` / `SystemFunctions` /
+  `GetInstancedBuildingBlock`) を名指しできなかった」ため。パーサが
+  SystemVerilogCore に移り (`3b935d5`)、最後のホスト固有メンバー
+  (`CreateInstanceItem`) も消えた (`e19d77d`) ので実装は 1 つだけになった。
+  結果:
+  - `IVerilogProject.Settings` / `IVerilogSourceFile.ProjectSettings` が
+    `VerilogProjectSettings?` になり、`as IVerilogParserSettings` の
+    キャスト約 30 箇所が消えた。
+  - キャスト失敗時の `throw new Exception()` が `ProjectProperty`
+    ゲッター群 (`NamedItem` / `WordScanner` / `InterfaceInstance` /
+    `Object` / `VirtualInterface`) から消え、素直なプロパティになった。
+  - 同じメンバーが 2 回 (可変 `Dictionary` と `IReadOnlyDictionary`) あった
+    ものが 1 本になった。
+  - `CreateModuleInstanceCandidate` / `CreateKeywordCandidate` /
+    `AppendKeywordCandidates` / `GetAutoCompleteTarget` は public メソッド。
+    **既定実装がある**ので、ホストは変えたい delegate だけ差す。
+  - **ホスト差はインターフェースではなく delegate**
+    (`RootPathProvider` / `RelativePathProvider` /
+    `ModuleInstanceCandidateFactory` / `KeywordCandidateAppender` /
+    `AutoCompleteTargetResolver`)。LSP 側の `InMemoryParserSettings` は
+    差し替え対象が消えて死んでいた (宣言だけで `new` 無し) ので削除。
 - **死んだ契約の扱い**: 実装 0 個のインターフェースへの `as` キャストは
   **常に null で、呼び出しは無音の no-op** だった。削除時に
   「呼ばれていたつもり」の処理を実際に動く形へ置き換えること:
@@ -343,7 +371,7 @@
 
 ## 未解決 / 注意が必要な点
 
-- **テストの 2 層構造**: デスクトップエディタ非依存の 382 件は常に動く。実パーサ依存の層
+- **テストの 2 層構造**: デスクトップエディタ非依存の 422 件は常に動く。実パーサ依存の層
   (`SvTestsParserTests` / `ParserBackedAdapterTests` / `VerilogTreeBuilderTests` / `SimulationSetupTests` /
   `UiControllerRoundTripTests` / `ConnectionCheckTests` ほか計 26 ファイル) は
   `CodeEditor2VerilogPlugin` が無いと **コンパイル対象から外れる**ため、

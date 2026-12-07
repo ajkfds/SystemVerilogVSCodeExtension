@@ -226,10 +226,9 @@ public class RuleSetTests : IDisposable
         CreateInitializedHandler(core);
 
         InMemoryProject project = core.GetOrCreateProject("default");
-        // The settings are the UI-free VerilogProjectSettings, so the rule lookup
-        // is asked of the project itself.
-        SystemVerilogCore.Verilog.IVerilogParserSettings property =
-            (SystemVerilogCore.Verilog.IVerilogParserSettings)
+        // The settings are VerilogProjectSettings, so the rule lookup is asked of
+        // the project itself.
+        SystemVerilogCore.Verilog.VerilogProjectSettings property =
             ((SystemVerilogCore.Projects.IVerilogProject)project).Settings!;
 
         Assert.Equal(SystemVerilogCore.Verilog.Rule.SeverityEnum.Error,
@@ -259,8 +258,7 @@ public class RuleSetTests : IDisposable
         CreateInitializedHandler(core);
 
         InMemoryProject project = core.GetOrCreateProject("default");
-        SystemVerilogCore.Verilog.IVerilogParserSettings property =
-            (SystemVerilogCore.Verilog.IVerilogParserSettings)
+        SystemVerilogCore.Verilog.VerilogProjectSettings property =
             ((SystemVerilogCore.Projects.IVerilogProject)project).Settings!;
 
         Assert.Equal(SystemVerilogCore.Verilog.Rule.SeverityEnum.Error,
