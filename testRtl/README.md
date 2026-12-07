@@ -1,0 +1,87 @@
+# testRtl — manual verification workspace
+
+A **multi-root** VS Code workspace (`testRtl.code-workspace`) with three folders.
+It exists to check the behaviours that only a real GUI session can confirm: the
+automated tests stop at the data the server returns.
+
+Open `testRtl.code-workspace` (File → Open Workspace from File…), press F5 to
+launch the extension, and use the checks below.
+
+## The three folders = three projects
+
+| Folder | Project | Contents |
+|---|---|---|
+| `Test` | `Test` | `TEST_MODULE1.sv` — instantiates modules from the other two projects |
+| `MainImplementation` | `MainImplementation` | `MODULE1.sv`, `MODULE1E1.sv`, `CPU.v` |
+| `ModelImplementation` | `ModelImplementation` | the reference model |
+
+Each workspace folder is its **own project** and therefore its own name space.
+That is the whole point: a folder name is not the key (two folders may share a
+name), the workspace root is.
+
+## Checks
+
+### 1. `// @project` is required, and its node is red
+
+- Open `Test/TEST_MODULE1.sv`. It instantiates `MODULE1` with
+  `// @project MainImplementation`.
+- RTL Hierarchy should show the instance as a child, **with a red label**
+  (`labelStyle: "crossProject"`).
+- Remove the `// @project` annotation: the instance must become
+  `unfound module`, and no other node in the tree may change colour.
+- Note `MODULE2` on line 20 — a module that does not exist. It must report as
+  unfound rather than resolving to anything.
+
+### 2. Same module name in two projects does not collide
+
+Add a `MODULE1` to `ModelImplementation`. Both projects may declare it; each
+`Test` file must resolve to the one its `// @project` names.
+
+### 3. Connection Check
+
+Put the caret on `CLK_I` in `MODULE1.sv` and run **Connection Check**
+(`systemverilogLsp.snippet.connectionCheckForm`).
+
+- driver / receiver rows must be listed;
+- clicking a row must select the matching node in RTL Hierarchy **and** move the
+  editor to the driving / receiving site. Rows in a collapsed deep node should
+  still be reachable (`view.reveal(..., { expand: true })`).
+
+### 4. Property form
+
+Right-click a node in RTL Hierarchy → **Property**. It must open a form (not a
+text document) with `name: value` rows and **no** accept / reject / apply
+buttons. It must open even with no editor tab active.
+
+### 5. Simulation Setup across projects
+
+Run **Simulation Setup**. The output must be sectioned per project:
+
+```
+=== Test (root) ===
+root: <abs path>/Test
+top: TEST_MODULE1
+
+files (1):
+  <abs path>/Test/TEST_MODULE1.sv
+
+=== MainImplementation ===
+root: <abs path>/MainImplementation
+top: MODULE1 (TEST_MODULE1.MODULE1)
+...
+```
+
+Each section must carry **its own** root and its own file list — a single
+merged list would lose which path belongs to which project.
+
+### 6. Messages is one column
+
+Open the Messages pane in a narrow Auxiliary Bar. Each row is one line,
+`●[12] message`, and must wrap readably (not be pushed out of view).
+
+## Why this is checked in by hand
+
+Every item above was verified only as far as "the server returned the right
+data" by the xUnit tests. Colour, wrapping and `TreeView.reveal` are rendered by
+VS Code, so they can only be confirmed in the GUI. Keep this workspace small and
+targeted; it is not a sample project.

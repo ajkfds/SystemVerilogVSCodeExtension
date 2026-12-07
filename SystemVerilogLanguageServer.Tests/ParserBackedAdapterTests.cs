@@ -241,26 +241,43 @@ endmodule
        /// this pins that the member exists and is populated.
        /// </para>
        /// </summary>
+       /// <summary>
+       /// A candidate always reports something to insert, and only reports
+       /// itself as a snippet when the insertion really differs from the label.
+       /// </summary>
+       /// <remarks>
+       /// <para>
+       /// This used to assert that the editor's <c>AutoCompleteItem</c>
+       /// implemented the <c>IVerilogAutocompleteItem</c> contract. That
+       /// contract and its two implementations are now one class
+       /// (<c>VerilogAutocompleteCandidate</c>), so the check is on the class:
+       /// a plain candidate inserts its label, a snippet candidate inserts the
+       /// expansion, and <c>IsSnippet</c> follows from that rather than being
+       /// stored separately.
+       /// </para>
+       /// </remarks>
        [Fact]
-       public void AutocompleteContract_CarriesInsertText()
+       public void AutocompleteCandidate_CarriesInsertText()
        {
-           Type contract = typeof(SystemVerilogCore.Documents.IVerilogAutocompleteItem);
-           var insertText = contract.GetProperty("InsertText");
+           var plain = new SystemVerilogCore.Documents.VerilogAutocompleteCandidate(
+               "begin",
+               (byte)SystemVerilogCore.Documents.VerilogColorType.Keyword,
+               SystemVerilogCore.Documents.SystemVerilogAutocompleteItemKind.Keyword);
 
-           Assert.NotNull(insertText);
-           Assert.Equal(typeof(string), insertText!.PropertyType);
-           Assert.True(insertText.CanRead);
+           Assert.Equal("begin", plain.Label);
+           Assert.Equal("begin", plain.InsertText);
+           Assert.False(plain.IsSnippet);
 
-           // A concrete candidate must actually fill it (not throw / return
-           // null), otherwise the host has nothing to insert.
-           EnsurePluginRegistered();
-           var candidate = new pluginVerilog.Data.VerilogCommon.AutoCompleteItem(
-               pluginVerilog.Data.VerilogCommon.AutoCompleteItem.CompleteType.Keyword,
-               "begin", 4);
-           SystemVerilogCore.Documents.IVerilogAutocompleteItem asContract = candidate;
+           var snippet = new SystemVerilogCore.Documents.VerilogAutocompleteCandidate(
+               "my_module",
+               (byte)SystemVerilogCore.Documents.VerilogColorType.Identifier,
+               SystemVerilogCore.Documents.SystemVerilogAutocompleteItemKind.Module,
+               null,
+               "my_module ${1:u_0} ();");
 
-           Assert.Equal("begin", asContract.Label);
-           Assert.Equal("begin", asContract.InsertText);
+           Assert.Equal("my_module", snippet.Label);
+           Assert.Equal("my_module ${1:u_0} ();", snippet.InsertText);
+           Assert.True(snippet.IsSnippet);
        }
 
       [Fact]

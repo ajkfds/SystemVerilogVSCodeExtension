@@ -1,7 +1,8 @@
 # 現在の状態
 
-- 最終更新: **RtlEditor 互換を破棄**し、`SystemVerilogCore/Documents` の
+- 最終更新: **RtlEditor 互換を破棄**し、`Documents` と `Projects` の
   「実装が 1 つだけ / 0 個」のインターフェースを具象型に畳んだ。
+  `testRtl/` を追跡対象にし、実機確認手順を `testRtl/README.md` に固定した。
   `dotnet build` 0 エラー、テスト **387 件合格**。
 
 ## このリポジトリの現在地
@@ -112,10 +113,14 @@
 - 畳んだもの (詳細は `SystemVerilogCore/README.md` の表):
   - 実装 1 つ → 具象型: `ISystemVerilogCodeDocument` → `EditableTextDocument` /
     `ISystemVerilogAutocompleteItem` → `SystemVerilogAutocompleteItem` /
-    `IVerilogPopupItem` → `VerilogLabel`
+    `IVerilogPopupItem` → `VerilogLabel` /
+    `IVerilogAutocompleteItem` + `VerilogSnippetCandidate` →
+    `VerilogAutocompleteCandidate` (任意の `insertText` + 導出 `IsSnippet`) /
+    `IVerilogSetupFileSettings` → `VerilogProjectSettings` のメソッド
   - 実装 **0 個** (死んでいた): `IVerilogColorPalette` /
     `IVerilogHierarchyNode` / `IVerilogSourceFileInstanceView` /
-    `IVerilogInstanceRecorder` / `IVerilogPresentationNotifier`
+    `IVerilogInstanceRecorder` / `IVerilogPresentationNotifier` /
+    `IVerilogProjectResolver` / `IVerilogSerializableProjectSettings`
 - **死んだ契約の扱い**: 実装 0 個のインターフェースへの `as` キャストは
   **常に null で、呼び出しは無音の no-op** だった。削除時に
   「呼ばれていたつもり」の処理を実際に動く形へ置き換えること:
@@ -353,16 +358,19 @@
 
 ## Next Steps
 
-1. **Connection Check を実機で確認する**。自動テストは「行が出る」「HostAction が 2 つ出る」
-   までしか見ていない。VS Code で信号にカーソルを置いて実行し、
-   (a) driver / receiver の行が並ぶ (b) 行をクリックすると RTL Hierarchy の該当ノードが
-   選択され、同時にエディタが駆動 / 受領箇所へ飛ぶ、を確認する。
+> **実機確認は `testRtl/README.md` に手順を固定した。** `testRtl/` は
+> 3 フォルダの multi-root ワークスペースで、下の 1 / 2 / 6 / 12 と
+> Property フォーム・Simulation Setup の項目がそこに手順つきで並んでいる。
+> コードを変えたらこの README のチェックリストを上から実行する。
+
+1. ~~Connection Check を実機で確認する~~ → `testRtl/README.md` の「3. Connection Check」。
+   自動テストは「行が出る」「HostAction が 2 つ出る」までしか見ていない。
    `selectHierarchyNode` は `view.reveal(..., { expand: true })` で祖先を開くので、
    折りたたまれた深いノードでも届くはず — 実機で確かめる。
-2. **`// @project` ノードの赤ラベルを実機で確認する**。自動テストは `labelStyle` の
-   受け渡しまでしか見ていない (VS Code の描画は GUI でしか確かめられない)。
-   multi-root で 2 project を開き、`MODULE // @project <folder>` の行だけが赤くなること、
-   同じツリー内の他ノードが黒いままであることを見る。
+2. ~~`// @project` ノードの赤ラベルを実機で確認する~~ →
+   `testRtl/README.md` の「1. `// @project` は必須で、そのノードは赤」。
+   自動テストは `labelStyle` の受け渡しまでしか見ていない
+   (VS Code の描画は GUI でしか確かめられない)。
 3. `LspHandler.Unimplemented.cs` のうち本当に空な 6 つ (`codeAction` / `codeLens` /
    `inlayHint` / `onTypeFormatting` / `completionItem/resolve` / `executeCommand`) を、
    拡張が既に provider 登録済みのものから順に実装する。
@@ -370,10 +378,10 @@
    並べた状態で `-p:PluginVerilogAvailable=true` を CI で回す、など)。
 5. `RuleSetTests.IsRuleFilePath` の対象を `SystemVerilogCore` へ移せるか検討する
    (移せれば実質スキップが 1 件減る)。
-6. 名前空間分離の実地確認: 同名 module を持つ 2 つの workspace folder を multi-root で開き、
-   (a) 衝突しない (b) `// @project` 無しでは `unfound module` (c) `// @project` 付きで解決、
-   を確認する。
-7. `testRtl/` (git 管理外の作業用フォルダ) の扱いを決める。
+6. ~~名前空間分離の実地確認~~ → `testRtl/README.md` の
+   「1. `// @project` は必須…」「2. 同名 module が衝突しない」。
+7. ~~`testRtl/` の扱いを決める~~ → **決着: 追跡対象にした**。手動検証の資産で、
+   手順ごと `testRtl/README.md` に書いた。`.gitignore` には入れない。
 8. `snippetForm` の適用後テキストを実機で確認する (自動テストは「1 編集 + closePanel」まで)。
    `portConnectionCreate` の行フォームは `plainText` を書くので、tab stop は残らない。
    必要なら「フォーム適用後もタブストップを残す」版を検討する。
@@ -392,21 +400,19 @@
     という不変条件は今後も壊しやすい。新しい reader を足す時は
     `_parsedDocument` を直接読まず `ParsedDocument` (lock を取る) か
     `HasHierarchyChildren` の意味を確認すること。
-12. **Messages の 1 カラム化を実機で確認する**: 自動テストは行テキストまで。
+12. ~~Messages の 1 カラム化を実機で確認する~~ → `testRtl/README.md` の
+    「6. Messages is one column」。自動テストは行テキストまで。
     狭い Auxiliary Bar で折り返しが読めるかは GUI でしか分からない。
-13. **desktop エディタを `InvokeResult.FormKind` に追従させる**。Property 行が
-    text ではなく form を返すようになったので、`Text` が空のまま表示しようとすると
-    何も出ない。desktop 側は別リポジトリなので、同じ `rtl/ui/open` 相当の
-    経路 (`UiSelectionFormController`) に繋ぐ必要がある。
-14. **Property フォームを実機で確認する**: 自動テストは行の内容と
-    「accept/reject/apply が出ないこと」まで。パネルの見た目と、
-    RTL Hierarchy から file を開かずに Property を出せることは GUI で確かめる。
-15. **Simulation Setup の project 横断を実機で確認する**: 自動テストは
-    `SimulationSetupCrossProjectTests` の 4 件 (2 module / 別 file / 同一 module 2 回) で
-    top 行と file list まで。実機では multi-root で 2 project を開き、
-    (a) `top:` 行に参照先の top が project 名付きで並ぶ
-    (b) file list に参照先 project の file が入る、を確かめる。
+13. **desktop エディタを `InvokeResult.FormKind` に追従させる**。
+    ただし **RtlEditor 互換は破棄した**ので、これは「やる必要がある」項目ではなく
+    「desktop 側を保守するなら必要」な参考情報。本リポジトリの作業対象ではない。
+14. ~~Property フォームを実機で確認する~~ → `testRtl/README.md` の「4. Property form」。
+    自動テストは行の内容と「accept/reject/apply が出ないこと」まで。
+15. ~~Simulation Setup の project 横断を実機で確認する~~ →
+    `testRtl/README.md` の「5. Simulation Setup across projects」。
+    自動テストは `SimulationSetupCrossProjectTests` の 4 件
+    (2 module / 別 file / 同一 module 2 回) で top 行と file list まで。
 16. **`ExternalProjectReference.InstancePath` を消した影響**: 旧 API は
     edge 1 本につき path 1 本だった。backend (simulator 連携) が library 境界を
     path で決めている場合、`EntryPoints` の `InstancePath` に読み替える必要がある。
-    desktop 側 (別リポジトリ) も同じ。
+    これは本リポジトリ内で完結する項目 (backend は `SimulationSetup` を読む側)。

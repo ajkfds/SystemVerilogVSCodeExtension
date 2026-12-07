@@ -1,0 +1,14 @@
+{
+	"folders": [
+		{
+			"path": "Test"
+		},
+		{
+			"path": "MainImplementation"
+		},
+		{
+			"path": "ModelImplementation"
+		}
+	],
+	"settings": {}
+}
