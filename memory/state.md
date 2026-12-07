@@ -1,7 +1,8 @@
 # 現在の状態
 
-- 最終更新: Simulation Setup を **project 横断で正しく集める**ようにした
-  (参照先 project の top を複数持てるようにした)
+- 最終更新: **RtlEditor 互換を破棄**し、`SystemVerilogCore/Documents` の
+  「実装が 1 つだけ / 0 個」のインターフェースを具象型に畳んだ。
+  `dotnet build` 0 エラー、テスト **387 件合格**。
 
 ## このリポジトリの現在地
 
@@ -102,6 +103,30 @@
 - `ToolMenuCatalog` の `connectionCheck` は **`DesktopOnly` を外した**
   (トレースが UI フリーになり、結果は両ホストが描ける行フォームになったため)。
   有効判定は `SnippetProvider.HasDataObjectAt` (ツール本体と同じ規則)。
+
+### インターフェースは「2 つ目の実装」がある時だけ (確定)
+
+- **前提の変更**: RtlEditor (デスクトップ) との接続互換は**破棄**した。
+  本リポジトリのホストは LSP 1 つだけ。よって「デスクトップも実装するから」
+  という理由で作られた契約は、**実装が 1 つしかないなら不要**。
+- 畳んだもの (詳細は `SystemVerilogCore/README.md` の表):
+  - 実装 1 つ → 具象型: `ISystemVerilogCodeDocument` → `EditableTextDocument` /
+    `ISystemVerilogAutocompleteItem` → `SystemVerilogAutocompleteItem` /
+    `IVerilogPopupItem` → `VerilogLabel`
+  - 実装 **0 個** (死んでいた): `IVerilogColorPalette` /
+    `IVerilogHierarchyNode` / `IVerilogSourceFileInstanceView` /
+    `IVerilogInstanceRecorder` / `IVerilogPresentationNotifier`
+- **死んだ契約の扱い**: 実装 0 個のインターフェースへの `as` キャストは
+  **常に null で、呼び出しは無音の no-op** だった。削除時に
+  「呼ばれていたつもり」の処理を実際に動く形へ置き換えること:
+  - `IVerilogInstanceRecorder.RecordInstance` →
+    `IVerilogSourceFile.ChildItems?.AddOrUpdate(...)`
+  - `IVerilogPresentationNotifier.NotifyPresentationChanged` →
+    `(file as Data.VerilogItem)?.NotifyPresentationChanged()`
+  - `IVerilogSourceFileInstanceView` の unwrap は**恒等**だったので削除のみ。
+- **残す契約** (`IVerilogSourceFile` / `ISystemVerilogNamedElement` など) は
+  「テストが実装する」「parser がホストのバッファ型を知ってはいけない」という
+  **実際の 2 実装**があるため。判断は実装数を数えて行う。
 
 ### Simulation Setup は project を跨ぐ (確定)
 
