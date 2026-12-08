@@ -1,6 +1,10 @@
 # 現在の状態
 
-- 最終更新: **パーサの重複の段階 A と C を完了**。A は 2 つ目のパーサ
+- 最終更新: **RTL Hierarchy の初回読み込みを高速化**。初回は LoadParse で
+  building block のインデックスだけ作り、Instance は展開しない。クリックで
+  EditParse（1 階層）→ 背景で HierarchyParse（下方すべて、多重起動しない）。
+  詳細は下の「RTL Hierarchy の段階パース」。
+- 直前: **パーサの重複の段階 A と C を完了**。A は 2 つ目のパーサ
   `LightweightParser` (640 行) の削除、C は参照の名前引き直しの廃止
   (`textDocument/references` と `ConnectionCheck` が同じデータ源になった)。
   詳細は下の「パーサの重複を解消した」。
@@ -59,6 +63,38 @@
 - workspace 外のファイルは **rootless project** に落ちる (parse はされるが
   どの名前空間にも入らない)。workspace project に吸わせない。
 - 詳細: `memory/history/archive-01.md`
+
+### RTL Hierarchy の段階パース (確定)
+
+- **ファイル / Instance が多いと初回が遅い**のが出発点。原因は
+  `GetHierarchyChildren` が展開のたびに `EnsureProjectBuilt` で
+  **ワークスペース全体をフルパース**していたこと。250 ファイル程度でも
+  初回展開に数百 ms かかっていた。
+- **3 つのモードに分けた** (`VerilogParseMode`):
+  - `LoadParse` = **インデックス構築**。各 building block のヘッダだけ読み、
+    本体は飛ばす。**初回読み込みはこれだけ** (`ParseEngine.ParseIndexAsync`)。
+  - `EditParse` = **クリック時の 1 階層**。従来どおり `rtl/reparse` が走らせ、
+    診断もこれを根拠にする。
+  - `HierarchyParse` = **背景の下方全走査** (`ParseEngine.ParseHierarchyAsync`)。
+    `CancellationToken` がパーサまで届く (`WordScanner.CheckCancelToken`) ので、
+    打ち切られた走査は数トークンで止まる。
+- **走査は 1 本だけ** (`InMemorySystemVerilogCore.StartHierarchyWalk`)。新しい
+  クリックが前の走査を `Cancel` してから始める。`HierarchyWalkRoot`
+  (`Uri` + `InstancePath`) が起点で、`rtl/hierarchy` の住所系と同じ。
+- **`InMemoryFile._indexOnly`** が「インデックスだけ」を表す。`EnsureBuilt` は
+  index-only を**昇格**させる（補完 / hover / 定義は本体が要る）。
+  `GetHierarchyChildren` は展開された 1 ファイルだけ `EnsureBuiltForResolve`。
+  `HasHierarchyChildren` は index-only なら **true**（矢印を消さない）。
+- **走査は既定で無効** (`BackgroundHierarchyWalkEnabled`)。有効化するのは
+  `LspServerHost.RunLoopAsync` のみ。テスト / ヘッドレスで背景がパース結果を
+  書き換えるとアサーションと競合するため。無効でも各階層は展開時に
+  オンデマンドでパースされるので機能は失われない。
+- **見た目の変化は都度 push**: 走査は階層ごとに
+  `NotifyPresentationChanged` → `rtl/hierarchyInvalidated`。クライアントは
+  受信して `refreshTree()` するだけ（`extension.js`）。
+- 実測: テストは変更前 3 失敗 / 419 合格 → 変更後 2 失敗 / 420 合格。
+  残る失敗は `SimulationSetupCrossProjectTests` の並列実行時のみの
+  既存フレーキー（単体では合格）。
 
 ### 行フォームは 1 つの汎用エンジン (確定)
 

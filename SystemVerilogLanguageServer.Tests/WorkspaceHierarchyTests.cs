@@ -528,17 +528,18 @@ public class WorkspaceHierarchyTests : IDisposable
     }
 
     /// <summary>
-    /// A large workspace (> MaxEagerParseFiles) is parsed in the background at
-    /// initialize, so a dependency may still be unparsed when the user expands a
-    /// node. The expand must force the remaining files to be built; otherwise
-    /// the Updater silently drops the unresolved instantiation and the level is
-    /// empty (and only fills in after a second expand).
+    /// A large workspace (> MaxEagerParseFiles) only gets its building-block
+    /// INDEX built at initialize (names, bodies skipped), and the full parse
+    /// runs in the background - so a dependency's BODY may still be unparsed
+    /// when the user expands a node. The expand must therefore parse what it
+    /// lists; otherwise the level is empty and only fills in after a second
+    /// expand.
     /// </summary>
     [Fact]
     public void ExpandBeforeBackgroundParseFinishes_ShowsInstances()
     {
         // push the workspace over the eager-parse threshold so initialize
-        // parses in the background and the first expand races it
+        // only indexes and the first expand races the background full parse
         for (int i = 0; i < 250; i++)
         {
             File.WriteAllText(Path.Combine(_root, "src", "rtl", $"m{i}.sv"), $"module m{i}; endmodule\n");
