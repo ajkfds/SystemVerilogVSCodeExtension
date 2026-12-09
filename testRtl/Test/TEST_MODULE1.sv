@@ -7,13 +7,18 @@ reg clk	= 1'b0;
 
 
 
+
+
+
+
+
+
 MODULE1 // @project MainImplementation
 MODULE1 (
- .CLK_I	( clk ),
- .RST_X_I	(  )
+.DATA_I	(  ),
+.CLK_I	( clk ),
+.RST_X_I	(  )
 );
-
-
 
 
 
@@ -25,5 +30,8 @@ MODULE2 (
 
 
 
+TESTSET_MODULE TESTSET_MODULE_0 (
+
+);
 
 endmodule

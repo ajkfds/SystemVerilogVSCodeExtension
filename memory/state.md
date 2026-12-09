@@ -1,6 +1,11 @@
 # 現在の状態
 
-- 最終更新: **RTL Hierarchy の初回読み込みを高速化**。初回は LoadParse で
+- 最終更新: **編集で instance を足したら RTL Hierarchy を自動 push**。
+  `didChange` は re-parse するのに何も通知していなかった（クリックか保存まで
+  ツリーが古いまま）。re-parse 前後の **instance 列の指紋**を比べ、変わった時だけ
+  `rtl/hierarchyInvalidated` を push する。詳細は下の
+  「編集で instance が変わったら自動 push」。
+- 直前: **RTL Hierarchy の初回読み込みを高速化**。初回は LoadParse で
   building block のインデックスだけ作り、Instance は展開しない。クリックで
   EditParse（1 階層）→ 背景で HierarchyParse（下方すべて、多重起動しない）。
   詳細は下の「RTL Hierarchy の段階パース」。
@@ -63,6 +68,36 @@
 - workspace 外のファイルは **rootless project** に落ちる (parse はされるが
   どの名前空間にも入らない)。workspace project に吸わせない。
 - 詳細: `memory/history/archive-01.md`
+
+### 編集で instance が変わったら自動 push (確定)
+
+- **症状**: module のテキストに instance を足しても、RTL Hierarchy をクリックするか
+  保存するまで下層が更新されなかった。
+- **原因は通知漏れだけだった**。`didChange` は `file.Rebuild()` で re-parse して
+  いたが、`PushHierarchyInvalidated` を呼んでいなかった。push していたのは
+  `didSave` / `didChangeWatchedFiles` / `didChangeWorkspaceFolders` /
+  `workspaceRootInferred` の 4 つだけ。
+- **無条件に push しない**理由: `didChange` は**キーストロークごと**に来る。
+  push するとクライアントは展開済みノードを全部取り直すので、`assign` を 1 文字
+  打つたびにツリー全体を再取得することになる。
+- **判定は「instance 列の指紋」** (`SystemVerilogCore.Tree.VerilogTreeShape`)。
+  re-parse の**前後**で `InMemoryFile.TreeShape` を比べ、違う時だけ push する
+  (`reason: "didChange"`)。指紋は building block 名 / instance 名 /
+  instantiate 先 / instance 配列の要素数 / **parameter override**。
+  override を入れているのは、それが**ノードの同一性**だから
+  (`child #(.W(4)) u(...)` と `child u(...)` は別ノードで、下の generate 分岐も
+  変わる。builder もこの key でノードを作り直す)。
+- **指紋は Core に置いた**。「このファイルは何を子に持つか」は parse 結果に関する
+  規則で、`VerilogTreeBuilder` と同じ種類のもの。host ごとに描画済みツリーから
+  再導出させない。比較専用なので、parser が辞書順で埋める collection は
+  **ソートしてから**書く (同じテキスト → 同じ文字列)。
+- **`TreeShape` は `_parsedDocument` を直接読む**。`ParsedDocument` getter は
+  `EnsureBuilt()` を呼ぶので、指紋を訊いたことが parse のきっかけになってしまう。
+  未 parse と「parse したが instance 無し」はどちらも空文字列で、両方
+  「子が無い」なので等しい。
+- テスト: `DidChange_AddingAnInstance_PushesHierarchyInvalidated` /
+  `DidChange_WithoutAnInstanceChange_DoesNotPush` /
+  `DidChange_RenamingAnInstance_PushesHierarchyInvalidated`。
 
 ### RTL Hierarchy の段階パース (確定)
 

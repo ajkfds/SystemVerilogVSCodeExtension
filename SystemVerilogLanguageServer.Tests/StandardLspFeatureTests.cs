@@ -842,6 +842,105 @@ public class StandardLspFeatureTests : IDisposable
         Assert.True(found, "expected rtl/hierarchyInvalidated after didSave");
     }
 
+    /// <summary>
+    /// Adding an instantiation by editing the text must push
+    /// <c>rtl/hierarchyInvalidated</c> as soon as the re-parse completes, so the
+    /// tree shows the new instance without waiting for a click or a save.
+    /// </summary>
+    /// <remarks>
+    /// This is the reported symptom: the instance list under a module only
+    /// refreshed when the node was clicked (which re-parses) or the file was
+    /// saved (which pushed). <c>didChange</c> re-parsed but said nothing.
+    /// </remarks>
+    [Fact]
+    public void DidChange_AddingAnInstance_PushesHierarchyInvalidated()
+    {
+        const string text = "module top;\nendmodule\n";
+        string uri = WriteFile("pushchange.sv", text);
+        LspHandler handler = CreateInitializedHandler();
+
+        System.Collections.Generic.List<LspMessage> pushed = new();
+        handler.NotificationSender = (msg) => pushed.Add(msg);
+
+        DidOpen(handler, uri, text);
+        pushed.Clear();
+
+        SendDidChange(handler, uri, 2, "module top;\n  leaf u_leaf();\nendmodule\n");
+
+        Assert.True(ContainsHierarchyInvalidated(pushed),
+            "expected rtl/hierarchyInvalidated after an instance was added");
+    }
+
+    /// <summary>
+    /// An edit that leaves the instance list alone must NOT push: the client
+    /// re-fetches every expanded node on a redraw, and <c>didChange</c> arrives
+    /// once per keystroke.
+    /// </summary>
+    [Fact]
+    public void DidChange_WithoutAnInstanceChange_DoesNotPush()
+    {
+        const string text = "module top;\n  leaf u_leaf();\nendmodule\n";
+        string uri = WriteFile("pushnoise.sv", text);
+        LspHandler handler = CreateInitializedHandler();
+
+        System.Collections.Generic.List<LspMessage> pushed = new();
+        handler.NotificationSender = (msg) => pushed.Add(msg);
+
+        DidOpen(handler, uri, text);
+        pushed.Clear();
+
+        // same instance list, only a comment and a blank line added
+        SendDidChange(handler, uri, 2,
+            "module top;\n  // a comment\n\n  leaf u_leaf();\nendmodule\n");
+
+        Assert.False(ContainsHierarchyInvalidated(pushed),
+            "a non-structural edit must not make the client redraw the tree");
+    }
+
+    /// <summary>
+    /// Renaming an instance changes a node's name, which the tree shows, so it
+    /// counts as a structural change.
+    /// </summary>
+    [Fact]
+    public void DidChange_RenamingAnInstance_PushesHierarchyInvalidated()
+    {
+        const string text = "module top;\n  leaf u_old();\nendmodule\n";
+        string uri = WriteFile("pushrename.sv", text);
+        LspHandler handler = CreateInitializedHandler();
+
+        System.Collections.Generic.List<LspMessage> pushed = new();
+        handler.NotificationSender = (msg) => pushed.Add(msg);
+
+        DidOpen(handler, uri, text);
+        pushed.Clear();
+
+        SendDidChange(handler, uri, 2, "module top;\n  leaf u_new();\nendmodule\n");
+
+        Assert.True(ContainsHierarchyInvalidated(pushed),
+            "expected rtl/hierarchyInvalidated after an instance was renamed");
+    }
+
+    private static bool ContainsHierarchyInvalidated(
+        System.Collections.Generic.List<LspMessage> pushed)
+    {
+        foreach (LspMessage m in pushed)
+        {
+            if (m.Method == "rtl/hierarchyInvalidated") return true;
+        }
+        return false;
+    }
+
+    private static void SendDidChange(LspHandler handler, string uri, int version, string text)
+    {
+        string json = JsonSerializer.Serialize(new
+        {
+            textDocument = new { uri, version },
+            contentChanges = new[] { new { text } },
+        });
+        using JsonDocument doc = JsonDocument.Parse(json);
+        handler.TryHandleNotification("textDocument/didChange", doc.RootElement, default);
+    }
+
     [Fact]
     public void DidChangeWatchedFiles_PushesHierarchyInvalidated()
     {
