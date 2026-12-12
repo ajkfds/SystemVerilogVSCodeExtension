@@ -71,21 +71,24 @@ public class StandardLspFeatureTests : IDisposable
 
     /// <summary>
     /// The argument hint must describe the argument being typed, not the one
-    /// before it.
+    /// before it, at every boundary the user types at.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The popup was one argument behind, and empty for the first two arguments.
-    /// The hint came from the parser's argument loop, whose index is behind at
-    /// every boundary a user types at: the partial parse ends at the caret, so
-    /// after <c>f(1,</c> the loop's trailing hint still names argument 0, and
-    /// after <c>f(1</c> the expression parser consumes the <c>1</c> and the loop
-    /// returns before hinting at all.
+    /// The hint was one argument behind, and missing for the first two
+    /// arguments. The cause was in the partial-parse TEXT, not in the argument
+    /// loop: <c>CompletionContext</c> handed the parser
+    /// <c>text[parseBlockIndex .. CandidateStartIndex)</c>, and
+    /// <c>CandidateStartIndex</c> is the start of the word being typed - which
+    /// inside an argument list is the <c>(</c> or <c>,</c> delimiter itself.
+    /// The parser therefore saw <c>f(</c> / <c>f(1</c> for the text
+    /// <c>f(1,</c>, i.e. it was never told which argument was being typed.
     /// </para>
     /// <para>
-    /// The index is now counted from the text (top-level commas before the
-    /// caret), which cannot drift like that. Each case is checked separately
-    /// because the bug was different at each one.
+    /// The partial parse now receives everything up to the caret, so the
+    /// parser's own argument loop names the right port and the hint keeps
+    /// coming from the partial parse (which is what richer popups will build
+    /// on).
     /// </para>
     /// </remarks>
     [Theory]
@@ -108,8 +111,9 @@ public class StandardLspFeatureTests : IDisposable
         LspHandler handler = CreateInitializedHandler();
         DidOpen(handler, uri, text);
 
-        // Caret at the very end of what has been typed.
-        int caret = text.IndexOf("add3(" + arguments, StringComparison.Ordinal) + 5 + arguments.Length;
+        // Caret at the very end of what has been typed. LastIndexOf: the
+        // function's own declaration also contains "add3(".
+        int caret = text.LastIndexOf("add3(" + arguments, StringComparison.Ordinal) + 5 + arguments.Length;
         int line = 0, lineStart = 0;
         for (int i = 0; i < caret; i++)
         {
