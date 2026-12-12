@@ -162,8 +162,37 @@
   `#keywords` より**前**に置く（TextMate は最初にマッチした rule で止まるため、
   後ろだと direction 側の generic 一致に負ける）。
 - **注意**: この rule は `logic [7:0] BBB` のような**方向の無い宣言には
-  マッチしない**（テストで固定）。port 名の色は palette の `Net` 固定
-  （register / variable の区別はテキストでは不可能なので、宣言色に寄せた）。
+  マッチしない**（テストで固定）。port 名の色は palette の `Net` 固定。
+- **【訂正】「register / variable の区別はテキストでは不可能」は誤り**。
+  実測すると **C# のラベル本文が既に種類を書き分けていた**:
+  | port | ラベル本文 | port 名の run 色 |
+  |---|---|---|
+  | `input logic [7:0] AAA` | `input [7:0] AAA` | Net |
+  | `input reg [7:0] BBB` | `input [7:0] BBB` | **Net**（`reg` が本文に出ない） |
+  | `output reg [3:0] CCC` | `output reg [3:0] CCC` | **Register** |
+  | `output logic [3:0] DDD` | `output [3:0] DDD` | （run 無し＝Normal） |
+  | `inout wire [1:0] EEE` | `inout [1:0] EEE` | Net |
+  **`reg ` は `DataObject is Reg` の時だけ本文に出る**ので、
+  「`reg` を含む ⇒ 名前は Register、含まない ⇒ Net」で**判別できる**。
+  つまり grammar の capture を 2 本に分ければ `Register` も再現できる。
+  ただし **`output logic` は run が無く Normal** という別の穴がある
+  （`DataObject` が Net でも Reg でもない）。ここは C# 側の判断が要る。
+- **色情報をタグで送る案の検討結果**（実装はしていない）:
+  VS Code の markdown sanitizer の許可属性は
+  `href,target,src,alt,title,for,name,role,tabindex,x-dispatch,required,
+  checked,placeholder,type,start,width,height,align` のみで
+  **`style` / `class` は無い**（`RtlEditorVscodeExtension/README.md` に明記）。
+  ただし `MarkdownString.isTrusted` / `supportHtml` を使うと sanitizer を
+  緩められるため、**「タグで色を送る」ことは技術的には可能**。
+  それでも採らない理由:
+  1. ホスト側で **palette index → 色** の対応表が必要になり、
+     `rtl/theme` と二重管理になる（設計方針「拡張に判断を持たせない」に反する）。
+  2. `isTrusted` は**ホバーで任意 HTML を実行できる**状態にするので、
+     ファイル内容がラベルに入る以上セキュリティ上の後退。
+  3. 得られるのは「C# の run 色の忠実な再現」だが、**同じ結果は grammar でも
+     出せる**（上表のとおり本文に種類が現れている）。規則が 1 か所
+     （C# の grammar 生成）に閉じる分、現方式の方が保守しやすい。
+  → **現方式（fence + C# 生成 grammar）を維持する**。
 - テスト: `HoverGrammarTests.PortLabel_ColoursThePortName` /
   `PortLabel_PatternMatchesDeclarationLabelsOnly`（rule を外すと 2 件とも落ちる）。
 - **grammar を変えたら必ず再生成**:
