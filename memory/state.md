@@ -1,6 +1,11 @@
 # 現在の状態
 
-- 最終更新: **`RegisterNameSpace` のロックがファイル呼び出しを跨いでいたのを修正**。
+- 最終更新: **MouseOver の popup を `ParsedDocument.GetHintContent` から作る**。
+  `textDocument/hover` は symbol table だけを見ていたので、**位置のメッセージが
+  出ていなかった**。hint 経路 (行の簡易部分 parse) に切り替え、位置の
+  メッセージ + 宣言ラベルを返す。詳細は下の
+  「MouseOver popup は hint content から作る」。
+- 直前: **`RegisterNameSpace` のロックがファイル呼び出しを跨いでいたのを修正**。
   `// @project` instance を含むファイルを編集すると**色が消え、RTL Hierarchy の
   子ノードも消える**、そして **`Register` の `EnterWriteLock` でデッドロックする**
   という 2 つの報告は**同一の原因**。詳細は下の
@@ -73,6 +78,43 @@
 - workspace 外のファイルは **rootless project** に落ちる (parse はされるが
   どの名前空間にも入らない)。workspace project に吸わせない。
 - 詳細: `memory/history/archive-01.md`
+
+### MouseOver popup は hint content から作る (確定)
+
+- **`textDocument/hover` は `ParsedDocument.GetHintContent` を一次情報にする**。
+  以前は symbol table (`FindDefinition`) だけを見ていたので、**その位置の
+  メッセージが出なかった** (エラー/警告の上にマウスを置いても何も出ない)。
+- **hint 経路は「行の簡易部分 parse」**: `getPopupTarget` が
+  - 行テキストから identifier 連鎖 (`a::b`, `a.b`, `a->b`) を切り出し、
+  - 使い捨てバッファで `Expression.ParseCreate` して要素を解決する
+  ので、**file の要素表が完成していなくても位置が解決できる**。
+  desktop editor の popup と同じものが出る。
+- **実装**: `SystemVerilogCore.Documents.HintContentReader`
+  - `ReadAt(parsed, index)`: 語の切り出し (`_` `$` を含む語規則) →
+    `GetHintContent(index, word)`。**空白/記号の上では null**（popup を出さない）。
+  - `ToMarkdown(content, labelBlock = null)`: メッセージ → ラベル。
+    メッセージは**段落区切り (`\n\n`)**。単一改行は markdown で空白に潰れる。
+  - `SeverityGlyph`: Messages ペインと同じ `● ▲ ■ ○`。
+- **`InMemoryFile.GetHintContentAt` は `ParsedDocument` を通す**（`_parsedDocument`
+  直読みではない）。`didOpen` は buffer を登録するだけで parse しないので、
+  直読みだと**開いた直後の最初の hover が空になる**（テスト 5 件が落ちて判明）。
+  これは file 自身の build lock で、名前空間ロックのような再入は起きない。
+- **ラベルは full parse 側を優先する**。hint のラベルは**1 行の probe** なので、
+  その要素について**外側の parse が記録したもの**を持てない。実例は
+  `// @sync:clk` の注釈行 (宣言に属するので probe では出ない)。
+  `HintContentReader.ToMarkdown(hint, labelBlock)` に full parse のラベルを渡す。
+- **building block 名は hint に label が無い**（`getPopupTarget` が解決するのは
+  data object / function / typedef / macro で、module 名は宣言であって参照ではない）。
+  その場合は従来どおり symbol table の signature を**同じ fence** で出す。
+- **`Detail` 行** (`type: logic [7:0]`, `ports: ...`) は hint が持たないので
+  symbol table から足す。
+- **注意 (hint 経路の仕様)**: 語の**直前が空白**の位置は hint が null を返す
+  （caret がトークンの「前」にある状態は hover とみなさない）。テストは語の
+  内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
+  popup が出ない。
+- テスト: `Hover_IncludesTheParserMessagesAtThePosition`（`▲ Implicit net
+  declaration` / `■ unused` が出る）。既存の hover テスト 5 件は
+  building block / annotation / Detail の回帰として残っている。
 
 ### 名前空間のロックはファイル呼び出しを跨がない (確定)
 

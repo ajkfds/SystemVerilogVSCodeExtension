@@ -468,6 +468,54 @@ public class LspHandlerEndToEndTests
         return new { line, character = index - lineStart };
     }
 
+    /// <summary>
+    /// The popup must carry the parser's <b>messages at the position</b>, which
+    /// is what <c>ParsedDocument.GetHintContent</c> adds over the symbol table.
+    /// </summary>
+    /// <remarks>
+    /// A mouse-over is where a reader notices a warning without opening the
+    /// Problems pane, and the desktop editor's hint has always shown these
+    /// lines. The hover used to answer from the symbol table alone, so the
+    /// message never appeared.
+    /// </remarks>
+    [Fact]
+    public void Hover_IncludesTheParserMessagesAtThePosition()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        // An undeclared identifier is an error the parser records at its own
+        // offset, so the hover over it must carry that message.
+        string text =
+            "module top;\n"
+            + "  assign undeclared_signal = 1'b0;\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///msg.sv", text }
+        });
+
+        // Step INSIDE the word: the parser's hint path declines a position whose
+        // preceding character is a space (the caret "before" a token is not a
+        // hover over it), so offset 0 of the word yields no hint at all.
+        int index = text.IndexOf("undeclared_signal", StringComparison.Ordinal) + 1;
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///msg.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        string value = hover!.Contents.Value;
+        // The parser's messages at the position, each with its severity glyph
+        // (HintContentReader.SeverityGlyph) so the reader sees what is wrong
+        // without opening the Problems pane.
+        Assert.Contains("\u25b2", value);                       // warning
+        Assert.Contains("Implicit net declaration", value);
+        Assert.Contains("unused", value);
+        // ...and the declaration label still follows.
+        Assert.Contains("```systemverilog-hover", value);
+    }
+
     [Fact]
     public void Hover_OffSymbol_ReturnsNull()
     {
