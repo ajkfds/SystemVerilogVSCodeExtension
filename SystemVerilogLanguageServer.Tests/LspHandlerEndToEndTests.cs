@@ -516,6 +516,98 @@ public class LspHandlerEndToEndTests
         Assert.Contains("```systemverilog-hover", value);
     }
 
+    /// <summary>
+    /// Hovering a NAMED PORT identifier (<c>.AAA (BBB)</c>) must describe the
+    /// connected port declaration of the instantiated module.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The named-port identifier is not a symbol: it is a label on the
+    /// connection, so the element table has nothing to resolve there and the
+    /// hover came back empty. Only the connected EXPRESSION (<c>BBB</c>)
+    /// resolved, because that side is a real data-object reference.
+    /// </para>
+    /// <para>
+    /// The rule lives on the instantiation
+    /// (<c>ModuleInstantiation.GetPopupElementAt(IndexReference)</c>): it knows
+    /// both the written port name and the module it instantiates, so the popup
+    /// describes the PORT (direction, type, width) rather than the instance.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Hover_NamedPortConnection_DescribesThePort()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        string text =
+            "module MOD\n"
+            + "(\n"
+            + "  input logic [7:0] AAA,\n"
+            + "  output logic [3:0] CCC\n"
+            + ");\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  logic [7:0] BBB;\n"
+            + "  MOD u_mod\n"
+            + "  (\n"
+            + "    .AAA (BBB)\n"
+            + "  );\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///namedport.sv", text }
+        });
+
+        // Step inside AAA (the port identifier), not onto the '.'.
+        int index = text.IndexOf(".AAA", StringComparison.Ordinal) + 2;
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///namedport.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        string value = hover!.Contents.Value;
+        // The port's declaration, not the instance's: direction + width + name.
+        Assert.Contains("AAA", value);
+        Assert.Contains("input", value);
+        Assert.Contains("[7:0]", value);
+    }
+
+    /// <summary>
+    /// The connected expression still resolves to its own declaration: the
+    /// named-port rule must not capture the other side of the connection.
+    /// </summary>
+    [Fact]
+    public void Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        string text =
+            "module MOD(input logic [7:0] AAA);\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  logic [3:0] BBB;\n"
+            + "  MOD u_mod(.AAA (BBB));\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///namedexpr.sv", text }
+        });
+
+        int index = text.LastIndexOf("BBB", StringComparison.Ordinal) + 1;
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///namedexpr.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        // BBB is 4 bits wide here; the port AAA is 8. Describing the port would
+        // report 8, so the width tells the two apart.
+        Assert.Contains("bit width: 4", hover!.Contents.Value);
+    }
+
     [Fact]
     public void Hover_OffSymbol_ReturnsNull()
     {

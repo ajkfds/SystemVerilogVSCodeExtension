@@ -1,6 +1,11 @@
 # 現在の状態
 
-- 最終更新: **既存 `( )` に caret を移した時の popup を修正（クライアント）**。
+- 最終更新: **named port connection の `AAA` に hover すると port 宣言を出す**。
+  `.AAA` はシンボルではないため要素表で解決できず null だった。
+  `ModuleInstantiation.GetPopupElementAt(IndexReference)` を追加し、
+  `ParsedDocument.GetPortConnectionAt` 経由で `GetHintContent` から使う。
+  詳細は下の「named port connection の port 宣言 popup」。
+- 直前: **既存 `( )` に caret を移した時の popup を修正（クライアント）**。
   server 側は正常だったので、`extension.js` に caret 移動で
   `editor.action.triggerParameterHints` を実行する listener を追加した。
   詳細は下の「既存の `( )` に caret を移した時の popup」。
@@ -126,6 +131,31 @@
 - **デバッグの勘所**: `Console.Error` はテスト出力に出ない。一時的に
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
+
+### named port connection の port 宣言 popup (確定)
+
+- **要件**: `MOD u_mod(.AAA (BBB));` の **`AAA`** に hover したら、instantiate 先
+  module の **port 宣言**を popup する。後から情報を足せる形にする。
+- **症状（実測）**: `.AAA` は **null**、`BBB` は `int BBB` が出る。
+  `.AAA` は**シンボルではない**（接続のラベル）ので要素表に何も無く、
+  `getPopupTarget` が解決できていなかった。
+- **API（要件どおり parsedDocument 内の instance object に持たせた）**:
+  `ModuleInstantiation` / `ProgramInstantiation` / `UdpInstantiation` に
+  - `GetPortReferenceAt(IndexReference)` … その位置に書かれた named port 参照
+  - `ResolvePort(string portName)` … instantiate 先の `Port`（`// @project` 対応）
+  - **`GetPopupElementAt(IndexReference)` … 位置 → popup する要素（`Port`）**
+  を追加。`AppendLabel` はこの上に載せ替えた（**それまで呼び出し元が無かった**）。
+- **`ParsedDocument.GetPortConnectionAt(int index)`** が
+  `DocumentRegions` を辿って enclosing instance を探し、
+  `GetPopupElementAt` に委譲する（nested scope も再帰）。
+  `GetHintContent` は要素表より**先に**これを試す。
+- **`Port` を返す**（描画済みラベルではなく）ので、direction / 型 / 幅 /
+  コメント注釈など**後から情報を足せる**。実際 `input [7:0] AAA` が出る。
+- **`BBB` 側は奪わない**: port 参照の範囲は**port 識別子だけ**なので、
+  接続式は従来どおり自分の宣言（`bit width: 4`）に解決される。テストで固定。
+- テスト: `Hover_NamedPortConnection_DescribesThePort`（`ParsedDocument.cs` の
+  修正を戻すと落ちる）と
+  `Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal`。
 
 ### 既存の `( )` に caret を移した時の popup (調査結果・server 側は正常)
 
