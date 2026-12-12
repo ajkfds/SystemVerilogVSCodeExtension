@@ -103,9 +103,13 @@ public class HoverGrammarTests
     {
         using JsonDocument doc = JsonDocument.Parse(
             SystemVerilogCore.Documents.HoverGrammar.Build());
-        string pattern = doc.RootElement
+        // The GENERAL rule (the last one). The specific "reg" variant comes
+        // first for match ordering; this test is about the general shape.
+        JsonElement rules = doc.RootElement
             .GetProperty("repository").GetProperty("port-label")
-            .GetProperty("patterns")[0].GetProperty("match").GetString()!;
+            .GetProperty("patterns");
+        string pattern = rules[rules.GetArrayLength() - 1]
+            .GetProperty("match").GetString()!;
 
         Regex re = new(pattern);
 
@@ -130,6 +134,59 @@ public class HoverGrammarTests
         // A plain declaration is not a port label: it has no direction, and its
         // colour comes from the data-object rules instead.
         Assert.False(re.IsMatch("logic [7:0] BBB"));
+    }
+
+    /// <summary>
+    /// A REGISTER port must get the Register colour, and the rule that does it
+    /// must come FIRST.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <c>Port.GetLabel</c> writes <c>reg </c> before the dimensions only when
+    /// the data object is a Reg, so the text does identify the kind - the grammar
+    /// just has to look for that word. The general port rule also matches the
+    /// same label, and TextMate takes the first matching rule, so the specific
+    /// one has to be listed before it. (It was the other way round at first,
+    /// which silently left every reg port painted with the Net colour.)
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void PortLabel_RegisterVariantWinsTheMatch()
+    {
+        using JsonDocument doc = JsonDocument.Parse(
+            SystemVerilogCore.Documents.HoverGrammar.Build());
+        JsonElement rules = doc.RootElement
+            .GetProperty("repository").GetProperty("port-label")
+            .GetProperty("patterns");
+
+        // Walk the rules in order and stop at the first that matches, exactly as
+        // TextMate does.
+        string ScopeFor(string label)
+        {
+            foreach (JsonElement rule in rules.EnumerateArray())
+            {
+                Regex re = new(rule.GetProperty("match").GetString()!);
+                Match m = re.Match(label);
+                if (!m.Success) continue;
+                return rule.GetProperty("captures").GetProperty("3")
+                    .GetProperty("name").GetString()!;
+            }
+            return "";
+        }
+
+        Assert.Equal("variable.other.port-register.systemverilog",
+            ScopeFor("output reg [3:0] CCC"));
+        Assert.Equal("variable.other.port.systemverilog",
+            ScopeFor("input [7:0] AAA"));
+
+        // Both scopes must have a colour rule, or the name silently inherits.
+        System.Collections.Generic.HashSet<string> coloured = new(StringComparer.Ordinal);
+        foreach (JsonElement setting in doc.RootElement.GetProperty("settings").EnumerateArray())
+        {
+            coloured.Add(setting.GetProperty("scope").GetString()!);
+        }
+        Assert.Contains("variable.other.port-register.systemverilog", coloured);
+        Assert.Contains("variable.other.port.systemverilog", coloured);
     }
 
     /// <summary>

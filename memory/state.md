@@ -217,22 +217,31 @@
   つまり grammar の capture を 2 本に分ければ `Register` も再現できる。
   ただし **`output logic` は run が無く Normal** という別の穴がある
   （`DataObject` が Net でも Reg でもない）。ここは C# 側の判断が要る。
-- **色情報をタグで送る案の検討結果**（実装はしていない）:
-  VS Code の markdown sanitizer の許可属性は
-  `href,target,src,alt,title,for,name,role,tabindex,x-dispatch,required,
-  checked,placeholder,type,start,width,height,align` のみで
-  **`style` / `class` は無い**（`RtlEditorVscodeExtension/README.md` に明記）。
-  ただし `MarkdownString.isTrusted` / `supportHtml` を使うと sanitizer を
-  緩められるため、**「タグで色を送る」ことは技術的には可能**。
-  それでも採らない理由:
-  1. ホスト側で **palette index → 色** の対応表が必要になり、
-     `rtl/theme` と二重管理になる（設計方針「拡張に判断を持たせない」に反する）。
-  2. `isTrusted` は**ホバーで任意 HTML を実行できる**状態にするので、
-     ファイル内容がラベルに入る以上セキュリティ上の後退。
-  3. 得られるのは「C# の run 色の忠実な再現」だが、**同じ結果は grammar でも
-     出せる**（上表のとおり本文に種類が現れている）。規則が 1 か所
-     （C# の grammar 生成）に閉じる分、現方式の方が保守しやすい。
-  → **現方式（fence + C# 生成 grammar）を維持する**。
+- **【重要な訂正】`isTrusted` / `supportHtml` では `style` は通らない**。
+  一度「`isTrusted` なら sanitizer が緩むので inline `style` で色が出せる」と
+  判断し、HTML 形式（`VerilogLabelHtml` + `systemverilogLsp.hoverHtml`）を
+  実装したが、**実機で色が出なかった**。
+  `RtlEditorVscodeExtension/README.md` が最初から
+  「sanitizer の許可属性に `style` / `class` は無い」と書いており、
+  **`isTrusted` はその許可リストを変えない**。
+  結果、HTML 形式は `style` が剥がされて**平文**になり、
+  以前 fence で出ていた色（`input` の青など）まで失う**退行**になった。
+  → **既定を fence に戻した**（`systemverilogLsp.hoverHtml` の既定 `false`）。
+  HTML 形式はコードとテストだけ残してある（VS Code の仕様が変わった時の
+  再評価用。サーバ側の描画・エスケープはテストで固定）。
+- **結論: 色は fence + C# 生成 grammar のまま**。palette index を
+  そのまま送る手段は現状の VS Code には無い。
+- **reg port の色を追加**（`Port.GetLabel` が `reg ` を書くので本文で判別できる）:
+  - `#port-label` に **2 本目**の rule を追加（`\b(direction)\b\s*reg\b...`）。
+  - **順序が重要**: TextMate は最初にマッチした rule で止まるので、
+    **`reg` 版を先**に置く。逆にすると一般 rule が奪い、
+    すべての reg port が Net 色になった（実測で確認）。
+  - scope は `variable.other.port-register.systemverilog` → palette `Register`。
+  - テスト: `HoverGrammarTests.PortLabel_RegisterVariantWinsTheMatch`
+    （rule 順を含めて固定。`PortLabel_PatternMatchesDeclarationLabelsOnly` は
+    一般 rule を見るので**末尾**の rule を参照するよう修正）。
+- **`output logic` が無色**の件は未対応（`Port.GetLabel` が run を付けない）。
+  必要なら `Port.GetLabel` 側で `Net` を付ける。
 - テスト: `HoverGrammarTests.PortLabel_ColoursThePortName` /
   `PortLabel_PatternMatchesDeclarationLabelsOnly`（rule を外すと 2 件とも落ちる）。
 - **grammar を変えたら必ず再生成**:
