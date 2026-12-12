@@ -1,6 +1,9 @@
 # 現在の状態
 
-- 最終更新: **hover の inline HTML で色が出るようになった（実機確認）**。
+- 最終更新: **hover を inline HTML 一本にした（fence / TextMate grammar を廃止）**。
+  実装とビルドは完了、**テスト 4 件の期待値更新が残っている**。
+  詳細は下の「hover は inline HTML 一本 (作業中…)」。
+- 直前: **hover の inline HTML で色が出るようになった（実機確認）**。
   真因は `style` に `white-space` / `font-family` を混ぜていたこと
   （未対応プロパティがあると `style` ごと捨てられる）。`color` のみにし、
   `supportHtml` をプロパティで設定、**`isTrusted` は false** にした。
@@ -141,6 +144,39 @@
 - **デバッグの勘所**: `Console.Error` はテスト出力に出ない。一時的に
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
+
+### hover は inline HTML 一本 (作業中 — テストの期待値が残)
+
+- **方針転換**: fence（TextMate grammar）を**廃止**し、inline HTML 一本にした。
+  grammar はテキストから色を再導出するので net / register を判別できず、
+  HTML は parser が記録した palette index をそのまま使えるため。
+- **削除済み**:
+  - `SystemVerilogCore/Documents/HoverGrammar.cs`
+  - `SystemVerilogLanguageServer.Tests/HoverGrammarTests.cs`
+  - `RtlEditorVscodeExtension/syntaxes/systemverilog.tmLanguage.json`
+  - `RtlEditorVscodeExtension/scripts/generate-hover-grammar.js`
+  - `LspServerOptions.HoverHtml` / `ReadHoverHtmlCapability` /
+    `capabilities.experimental.rtlHoverHtml`
+  - `LspManifestTools.RunHoverGrammar` と両 `Program.cs` の CLI 分岐
+  - `HintContentReader.ToLabelMarkdown`
+- **`HandleHover` は常に HTML**: `VerilogLabelHtml.ToHtml(...)` を無条件で使う。
+- **クライアント**: `systemverilogLsp.hoverHtml` 設定は**削除予定**（現状は残存）。
+  `isHtmlHover` は `<span style="color:` を探す。
+- **残作業（次回）**:
+  1. **テスト 4 件が失敗**（fence 前提のアサーション。実装は正しい）:
+     `Hover_BuildingBlock_UsesTheSameFence` /
+     `Hover_SignatureIsAColouredFenceOfTheParserLabel` /
+     `Hover_IncludesTheParserMessagesAtThePosition` /
+     `Hover_NamedPortConnection_DescribesThePort`
+     → `` ```systemverilog-hover `` を `<span style="color:` に置換する。
+  2. `ElementLabelReader` の `BuildLabelMarkdown` / `BuildSignatureMarkdown` /
+     `LabelLanguage` を削除（呼び出し元は無くなった）。
+  3. `package.json` の `hoverHtml` 設定・`grammars` / `languages` の
+     `systemverilog-hover` エントリ・`generate-hover-grammar` スクリプトを削除。
+  4. `RtlEditorVscodeExtension/README.md` の「Hover colours」節を書き直す。
+- **注意**: `replace_in_file` が**クォートを含む複数行ブロックで失敗**する
+  現象が頻発した。1 行ずつなら成功する。まとめて直すなら `write_to_file` で
+  ファイル全体を書き直す方が確実。
 
 ### hover の色: inline HTML は `color` のみ・`supportHtml` はプロパティ (確定)
 

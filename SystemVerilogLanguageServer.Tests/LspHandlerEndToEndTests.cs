@@ -609,32 +609,20 @@ public class LspHandlerEndToEndTests
     }
 
     /// <summary>
-    /// <c>HoverHtml</c> switches the label between a fenced block and inline
-    /// HTML carrying the parser's palette.
+    /// The hover label is always inline HTML carrying the parser's palette.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// The fence lets a TextMate grammar re-derive colours from the TEXT, which
-    /// only works where the text identifies the colour. A port name does not:
-    /// the same word is a net, a register or a variable, so the grammar guesses.
-    /// The HTML form carries the index the parser recorded, so every run is
-    /// exact.
-    /// </para>
-    /// <para>
-    /// Both forms are kept because inline colours need the host to mark the
-    /// markdown trusted; the fenced form needs no trust.
-    /// </para>
+    /// There used to be a second form - a fenced code block whose colours a
+    /// generated TextMate grammar re-derived from the text - selectable with a
+    /// setting. It is gone: the grammar could not tell a net from a register
+    /// (the same word is either, depending on what the parser resolved), so it
+    /// guessed some port names, and the HTML form is exact for every run.
     /// </remarks>
-    [Theory]
-    [InlineData(false, "```systemverilog-hover")]
-    [InlineData(true, "<span style=\"color:")]
-    public void Hover_FormFollowsHoverHtmlOption(bool hoverHtml, string expected)
+    [Fact]
+    public void Hover_LabelIsInlineHtml()
     {
         InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
-        LspHandler handler = new LspHandler(core)
-        {
-            Options = new LspServerOptions { HoverHtml = hoverHtml },
-        };
+        LspHandler handler = new LspHandler(core);
         string text =
             "module MOD(input logic [7:0] AAA);\n"
             + "endmodule\n"
@@ -655,8 +643,7 @@ public class LspHandlerEndToEndTests
         }) as Hover;
 
         Assert.NotNull(hover);
-        Assert.Contains(expected, hover!.Contents.Value);
-        // The port name must be present in both forms.
+        Assert.Contains("<span style=\"color:", hover!.Contents.Value);
         Assert.Contains("AAA", hover.Contents.Value);
     }
 
@@ -668,10 +655,7 @@ public class LspHandlerEndToEndTests
     public void Hover_HtmlForm_ColoursThePortNameFromThePalette()
     {
         InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
-        LspHandler handler = new LspHandler(core)
-        {
-            Options = new LspServerOptions { HoverHtml = true },
-        };
+        LspHandler handler = new LspHandler(core);
         string text =
             "module MOD(input logic [7:0] AAA);\n"
             + "endmodule\n"
