@@ -733,6 +733,31 @@ public class LspHandlerEndToEndTests
     }
 
     /// <summary>
+    /// The inline HTML must carry no carriage return.
+    /// </summary>
+    /// <remarks>
+    /// A label run can end with CRLF (Net.AppendLabel appends one). A raw CR in
+    /// the markdown makes VS Code treat the block as literal text, so the spans
+    /// render without colour - which looked like the sanitizer rejecting them.
+    /// The parser emits CRLF and the markdown parser wants LF.
+    /// </remarks>
+    [Fact]
+    public void Hover_HtmlForm_HasNoCarriageReturns()
+    {
+        SystemVerilogCore.Documents.VerilogLabel label = new();
+        label.AppendText("wire", SystemVerilogCore.Documents.VerilogColorType.Keyword);
+        label.AppendText(" ");
+        label.AppendText("DATA_I", SystemVerilogCore.Documents.VerilogColorType.Net);
+        label.AppendText("\r\n", SystemVerilogCore.Documents.VerilogColorType.Normal);
+
+        string? html = SystemVerilogCore.Documents.VerilogLabelHtml.ToHtml(label);
+
+        Assert.NotNull(html);
+        Assert.DoesNotContain("\r", html);
+        Assert.Contains("color:#FFC8C8", html);
+    }
+
+    /// <summary>
     /// Only the HTML form is detected as markup; a fenced block is not, so it
     /// never gets supportHtml. (The host also leaves isTrusted false: supportHtml
     /// alone keeps the colours.)

@@ -159,8 +159,13 @@
      ラベルにはファイル内容（信号名・コメント）が入るため、
      **全 run を `WebUtility.HtmlEncode` する**のが前提条件
      （`Hover_HtmlForm_EncodesFileContent` で固定）。
-- **ラッパー要素に style を付けない**。色は各 span に付くので不要。
-  `VerilogLabelHtml.RootStyle` は削除した。
+- **ラッパー要素を付けない**。色付き span だけを並べる。
+  `div` で包むと色が出なかった（実測）。`RootTag` / `RootStyle` は削除。
+- **CR を残さない**。`Net.AppendLabel` が末尾に CRLF を付けるため、
+  HTML の直後に生の CR が入る。**markdown 中の生 CR でブロックが
+  リテラル扱いになり、span の色が消える**（実測）。生成後に
+  `\r\n` → `\n`、`\r` → `\n` へ正規化し、末尾の改行を落とす。
+  テスト: `Hover_HtmlForm_HasNoCarriageReturns`。
 - **検出は markup で行う**: `isHtmlHover` は `<span style="color:` を探す
   （wrapper の `div style=` はもう出ない）。
 - **デバッグの勘所**:
