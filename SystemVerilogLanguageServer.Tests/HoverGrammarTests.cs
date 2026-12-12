@@ -38,6 +38,101 @@ public class HoverGrammarTests
     }
 
     /// <summary>
+    /// A port declaration label must have its port NAME coloured, not just the
+    /// direction keyword and the width.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The popup already renders <c>Port.GetLabel()</c>, whose runs carry the
+    /// parser's palette indices (<c>Keyword</c> for the direction,
+    /// <c>Number</c> for the width, <c>Net</c> / <c>Register</c> for the name).
+    /// Those indices cannot cross the wire - VS Code's markdown sanitizer keeps
+    /// no style / class - so the label is sent as a fenced block and the grammar
+    /// re-derives the colours from the text.
+    /// </para>
+    /// <para>
+    /// The direction and the width are recognisable from the text, but the NAME
+    /// is not: <c>AAA</c> could be a net, a register or a variable, and its
+    /// colour depends on which. Only its POSITION (last identifier of a
+    /// declaration) identifies it, so the grammar needs a rule that matches the
+    /// declaration shape and colours the trailing identifier through a capture.
+    /// Without it the port name was the one part of the popup with no colour.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void PortLabel_ColoursThePortName()
+    {
+        string grammar = SystemVerilogCore.Documents.HoverGrammar.Build();
+
+        Assert.Contains("variable.other.port.systemverilog", grammar);
+
+        // The capture must be reachable: the pattern has to be included in the
+        // top-level pattern list, otherwise it never runs.
+        using JsonDocument doc = JsonDocument.Parse(grammar);
+        JsonElement patterns = doc.RootElement.GetProperty("patterns");
+        bool included = false;
+        foreach (JsonElement p in patterns.EnumerateArray())
+        {
+            if (p.TryGetProperty("include", out JsonElement inc)
+                && inc.GetString() == "#port-label")
+            {
+                included = true;
+            }
+        }
+        Assert.True(included, "#port-label must be included in patterns");
+
+        // ...and the scope it emits must have a colour, or it silently inherits.
+        bool coloured = false;
+        foreach (JsonElement setting in doc.RootElement.GetProperty("settings").EnumerateArray())
+        {
+            if (setting.GetProperty("scope").GetString() == "variable.other.port.systemverilog")
+            {
+                Assert.True(setting.GetProperty("settings").TryGetProperty("foreground", out _));
+                coloured = true;
+            }
+        }
+        Assert.True(coloured, "the port-name scope needs a colour rule");
+    }
+
+    /// <summary>
+    /// The port-label pattern must match the declaration labels the parser
+    /// emits and must not match an ordinary declaration line.
+    /// </summary>
+    [Fact]
+    public void PortLabel_PatternMatchesDeclarationLabelsOnly()
+    {
+        using JsonDocument doc = JsonDocument.Parse(
+            SystemVerilogCore.Documents.HoverGrammar.Build());
+        string pattern = doc.RootElement
+            .GetProperty("repository").GetProperty("port-label")
+            .GetProperty("patterns")[0].GetProperty("match").GetString()!;
+
+        Regex re = new(pattern);
+
+        // Labels the parser actually produces (Port.GetLabel()).
+        foreach (string label in new[]
+        {
+            "input [7:0] AAA",
+            "input logic [7:0] AAA",
+            "output reg CCC",
+            "inout wire [3:0] DIO",
+            "ref int RR",
+            "input [7:0] AAA // @sync:clk",
+        })
+        {
+            Match m = re.Match(label);
+            Assert.True(m.Success, "should match: " + label);
+            // Capture 3 is the port name - the part that had no colour.
+            Assert.False(string.IsNullOrEmpty(m.Groups[3].Value),
+                "no port name captured from: " + label);
+        }
+
+        // A plain declaration is not a port label: it has no direction, and its
+        // colour comes from the data-object rules instead.
+        Assert.False(re.IsMatch("logic [7:0] BBB"));
+    }
+
+    /// <summary>
     /// The manifest must contribute the grammar for a dedicated language id,
     /// and must not inject it into another scope.
     /// </summary>

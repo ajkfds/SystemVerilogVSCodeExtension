@@ -1,6 +1,11 @@
 # 現在の状態
 
-- 最終更新: **named port connection の `AAA` に hover すると port 宣言を出す**。
+- 最終更新: **port popup の port 名に色を付けた**。popup の中身は
+  `Port.GetLabel()`（run に Keyword / Number / Net を持つ）だが、色は
+  fence + TextMate grammar がテキストから再導出するため、
+  **port 名だけ判別できず無色**だった。宣言形にマッチして末尾を capture する
+  `#port-label` を追加。詳細は下の「hover の色は grammar が持つ」。
+- 直前: **named port connection の `AAA` に hover すると port 宣言を出す**。
   `.AAA` はシンボルではないため要素表で解決できず null だった。
   `ModuleInstantiation.GetPopupElementAt(IndexReference)` を追加し、
   `ParsedDocument.GetPortConnectionAt` 経由で `GetHintContent` から使う。
@@ -132,6 +137,40 @@
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
 
+### hover の色は grammar が持つ (確定)
+
+- **色の経路**: parser の `VerilogLabel` は **palette index の run 列**を持つが、
+  その index は**そのままホストへ送れない**（VS Code の markdown sanitizer が
+  `style` / `class` を落とす）。よって label を
+  **`systemverilog-hover` の fenced code block** として送り、
+  **TextMate grammar** がテキストから色を再導出する。
+  - 実装: `Documents/HoverGrammar.cs` → `syntaxes/systemverilog.tmLanguage.json`
+    （生成物。`--write-hover-grammar` で再生成、`HoverGrammarTests` が
+    「生成物が generator と一致するか」を固定）。
+- **テキストで判別できるものは既存 rule で塗れていた**: `input` /
+  `output`（`keyword.operator.direction`）、`logic` / `reg`（`support.type`）、
+  数値（`constant.numeric`）。
+- **判別できないものが 1 つあった: port 名**。`AAA` が net / register /
+  variable のどれかで色が変わるが、**テキストからは決まらない**。
+  **位置**（宣言の末尾の識別子）でしか決まらないので、
+  宣言の形にマッチして**末尾を capture する** rule を足した:
+  ```
+  #port-label: \b(input|output|inout|ref)\b([^\n]*?)\b([A-Za-z_][A-Za-z0-9_$]*)\b(\s*(?://.*)?)$
+    capture 1 -> keyword.operator.direction.systemverilog
+    capture 3 -> variable.other.port.systemverilog  (palette: Net)
+  ```
+  `#keywords` より**前**に置く（TextMate は最初にマッチした rule で止まるため、
+  後ろだと direction 側の generic 一致に負ける）。
+- **注意**: この rule は `logic [7:0] BBB` のような**方向の無い宣言には
+  マッチしない**（テストで固定）。port 名の色は palette の `Net` 固定
+  （register / variable の区別はテキストでは不可能なので、宣言色に寄せた）。
+- テスト: `HoverGrammarTests.PortLabel_ColoursThePortName` /
+  `PortLabel_PatternMatchesDeclarationLabelsOnly`（rule を外すと 2 件とも落ちる）。
+- **grammar を変えたら必ず再生成**:
+  `dotnet SystemVerilogLanguageServer.dll --write-hover-grammar <extension folder>`
+  （忘れると `CommittedGrammar_IsUpToDate` が落ちる）。実機では VS Code の
+  window reload が必要。
+
 ### named port connection の port 宣言 popup (確定)
 
 - **要件**: `MOD u_mod(.AAA (BBB));` の **`AAA`** に hover したら、instantiate 先
@@ -151,6 +190,18 @@
   `GetHintContent` は要素表より**先に**これを試す。
 - **`Port` を返す**（描画済みラベルではなく）ので、direction / 型 / 幅 /
   コメント注釈など**後から情報を足せる**。実際 `input [7:0] AAA` が出る。
+- **popup の中身は `Port.GetLabel()`**（実測で run を確認）:
+  `input ` = Keyword / `7`,`0` = Number / `AAA` = Net。run の色が
+  そのまま**元データ**で、ホストはそれを描くだけ。
+- **色は fence + TextMate grammar 経由**（VS Code の markdown sanitizer が
+  `style` / `class` を落とすため、run の palette index を直接は送れない）。
+  そのため grammar が**テキストから色を再導出**する。
+  direction (`input`) と幅 (`[7:0]`) はテキストで判別できるが、
+  **port 名 (`AAA`) は判別できない**（net / register / variable のどれかで
+  色が変わる）。**位置**でしか決まらないので、宣言の形にマッチして
+  **末尾の識別子を capture で塗る** rule を追加した（`#port-label`）。
+  これが無いと **port 名だけ色が付かなかった**。
+- 詳細は下の「hover の色は grammar が持つ」。
 - **`BBB` 側は奪わない**: port 参照の範囲は**port 識別子だけ**なので、
   接続式は従来どおり自分の宣言（`bit width: 4`）に解決される。テストで固定。
 - テスト: `Hover_NamedPortConnection_DescribesThePort`（`ParsedDocument.cs` の
