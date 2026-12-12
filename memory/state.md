@@ -1,10 +1,10 @@
 # 現在の状態
 
-- 最終更新: **hover の色を 2 形式にした**（fence / inline HTML）。
-  C# が palette index をそのまま `style` に埋める HTML 形式を追加し、
-  client が initialize で `rtlHoverHtml` を宣言、`supportHtml` + `isTrusted`
-  で色を出す。**既定は HTML**。全テキストは HTML エンコードする。
-  詳細は下の「hover の色は 2 形式: fence と inline HTML」。
+- 最終更新: **hover の inline HTML で色が出るようになった（実機確認）**。
+  真因は `style` に `white-space` / `font-family` を混ぜていたこと
+  （未対応プロパティがあると `style` ごと捨てられる）。`color` のみにし、
+  `supportHtml` をプロパティで設定、**`isTrusted` は false** にした。
+  詳細は下の「hover の色: inline HTML は color のみ…」。
 - 直前: **port popup の port 名に色を付けた**。popup の中身は
   `Port.GetLabel()`（run に Keyword / Number / Net を持つ）だが、色は
   fence + TextMate grammar がテキストから再導出するため、
@@ -142,7 +142,40 @@
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
 
-### hover の色は 2 形式: fence と inline HTML (確定)
+### hover の色: inline HTML は `color` のみ・`supportHtml` はプロパティ (確定)
+
+- **結論: inline HTML で色が出る**（実機で確認）。ただし条件が 3 つある。
+  1. **`style` には `color` / `background-color`（6桁hex）だけを書く**。
+     `font-family` / `white-space` などを混ぜると **`style` 属性ごと捨てられる**。
+     これが「色が出ない」の真因だった（`white-space:pre` を wrapper に付けていた）。
+     根拠: microsoft/vscode#121497（`color`/`background-color` は対応、
+     他のプロパティの拡張を要望している issue）。
+  2. **`supportHtml` はプロパティ**。コンストラクタの第2引数は
+     `supportThemeIcons`（codicon 用）で**別物**。
+     `new MarkdownString(body, true)` では `supportHtml` は false のまま。
+  3. **`isTrusted` は不要**。`supportHtml = true` だけで `color` は通る。
+     ラベルにはファイル内容（信号名・コメント）が入るので、
+     **`isTrusted` は false のまま**にして露出を増やさない。
+- **ラッパー要素に style を付けない**。色は各 span に付くので不要。
+  `VerilogLabelHtml.RootStyle` は削除した。
+- **検出は markup で行う**: `isHtmlHover` は `<span style="color:` を探す
+  （wrapper の `div style=` はもう出ない）。
+- **デバッグの勘所**:
+  - client に `HOVER_IMPL_VERSION` を入れて `provideHover <ver> @ line:col` を
+    ログに出す。出ない/古い版なら**そのコードが動いていない**。
+  - `hover markdown: supportHtml=... isTrusted=... html=...` を出す。
+    `supportHtml=false` なら設定方法の誤り。
+  - **`server binary:` の行は「起動した」意味ではない**。ツールコマンド
+    問い合わせ用に計算しただけ。実際の起動は
+    `debug server: <path> (<日時>)`、外部接続は
+    `debug transport: connecting to 127.0.0.1:9250 (server is not spawned)`。
+    後者なら**別プロセスが応答している**（Visual Studio が 9250 で起動した等）。
+- **F5 の落とし穴**: `launch.json` の `program` が `bin/Debug` を直指ししていると、
+  `resolveDebugServerCommand` の変更は効かない。`obj/tmpbuild` に揃えた
+  （`tasks.json` の `build-server` も同じ出力先）。`bin/Debug` は起動中の
+  サーバがロックするので、ロック時は `obj/tmpbuild` が新しい。
+
+### hover の色は 2 形式: fence と inline HTML (旧)
 
 - **2 つの描画形式を持つ**。どちらを送るかは **client が initialize で宣言**する:
   | 形式 | 色の出どころ | 正確さ | 信頼 |

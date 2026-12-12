@@ -439,10 +439,20 @@ public class WebviewScriptTests
         Assert.Contains("supportHtml", body);
         Assert.Contains("isTrusted", body);
 
-        int guard = body.IndexOf("if (isHtmlHover", StringComparison.Ordinal);
+        // supportHtml is a PROPERTY. The constructor's second parameter is
+        // supportThemeIcons (codicons), so passing the flag there left
+        // supportHtml false and every tag escaped - the popup showed the text
+        // but no colour. Measured in a live session, then fixed.
+        Assert.Contains("md.supportHtml = true;", body);
+
+        int guard = body.IndexOf("isHtmlHover", StringComparison.Ordinal);
         Assert.True(guard >= 0, "trust must be conditional on the markup");
-        int trusted = body.IndexOf("isTrusted", StringComparison.Ordinal);
-        Assert.True(trusted > guard, "isTrusted must sit inside the markup check");
+        // isTrusted must stay FALSE: supportHtml alone keeps `color`, and
+        // trusting the markdown widens the surface for no benefit (a label
+        // carries file content). The line is present so the value is explicit.
+        Assert.Contains("md.isTrusted = false;", body);
+        int trusted = body.IndexOf("md.isTrusted = false;", StringComparison.Ordinal);
+        Assert.True(trusted > guard, "the flag must sit inside the markup check");
     }
 
     /// <summary>

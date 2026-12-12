@@ -6,13 +6,18 @@
             // spawns, and building it builds the server it references. Building
             // only the server here would leave the debug session running a stale
             // wrapper, i.e. the breakpoints would not match the source.
+            // Output goes to obj/tmpbuild (not bin/Debug) because a running
+            // server locks bin/Debug: the build then fails with MSB3027 and F5
+            // silently debugs the previous build. This path is the one
+            // launch.json runs, so the two cannot drift.
             "label": "build-server",
             "type": "shell",
             "command": "dotnet",
             "args": [
                 "build",
                 "${workspaceFolder}/SystemVerilogLanguageServerWrapper/SystemVerilogLanguageServerWrapper.csproj",
-                "-clp:ErrorsOnly"
+                "-clp:ErrorsOnly",
+                "-p:BaseOutputPath=obj/tmpbuild/"
             ],
             "options": {
                 "cwd": "${workspaceFolder}/SystemVerilogLanguageServerWrapper"

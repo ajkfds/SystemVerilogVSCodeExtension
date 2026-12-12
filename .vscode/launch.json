@@ -76,7 +76,13 @@
             "name": "Launch: SystemVerilog Language Server (C#)",
             "type": "coreclr",
             "request": "launch",
-            "program": "${workspaceFolder}/SystemVerilogLanguageServerWrapper/bin/Debug/net10.0/SystemVerilogLanguageServerWrapper.dll",
+            // obj/tmpbuild, not bin/Debug: a running server locks bin/Debug, so a
+            // rebuild cannot replace it and F5 would debug the PREVIOUS build
+            // while the source looks changed - the symptom is "my change did
+            // nothing", with no error anywhere. Build it with:
+            //   dotnet build SystemVerilogLanguageServerWrapper/... -p:BaseOutputPath=obj/tmpbuild/
+            // (the "build-server" task does this).
+            "program": "${workspaceFolder}/SystemVerilogLanguageServerWrapper/obj/tmpbuild/Debug/net10.0/SystemVerilogLanguageServerWrapper.dll",
             "args": [
                 "--port",
                 "9250"

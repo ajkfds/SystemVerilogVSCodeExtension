@@ -627,7 +627,7 @@ public class LspHandlerEndToEndTests
     /// </remarks>
     [Theory]
     [InlineData(false, "```systemverilog-hover")]
-    [InlineData(true, "<div style=")]
+    [InlineData(true, "<span style=\"color:")]
     public void Hover_FormFollowsHoverHtmlOption(bool hoverHtml, string expected)
     {
         InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
@@ -733,14 +733,18 @@ public class LspHandlerEndToEndTests
     }
 
     /// <summary>
-    /// <c>isTrusted</c> is only justified for the HTML form: a fenced block must
-    /// stay untrusted.
+    /// Only the HTML form is detected as markup; a fenced block is not, so it
+    /// never gets supportHtml. (The host also leaves isTrusted false: supportHtml
+    /// alone keeps the colours.)
     /// </summary>
     [Fact]
     public void HoverHtml_IsDetectedFromTheMarkupOnly()
     {
+        // The detection keys on a coloured span, which is the only styling the
+        // sanitizer keeps (microsoft/vscode#121497). A wrapper style attribute
+        // is not emitted at all: unsupported properties made it suspect.
         Assert.True(SystemVerilogCore.Documents.VerilogLabelHtml.ContainsMarkup(
-            "<div style=\"white-space:pre;\">x</div>"));
+            "<span style=\"color:#FF0000;\">x</span>"));
         Assert.False(SystemVerilogCore.Documents.VerilogLabelHtml.ContainsMarkup(
             "```systemverilog-hover\ninput AAA\n```"));
         Assert.False(SystemVerilogCore.Documents.VerilogLabelHtml.ContainsMarkup(null));
