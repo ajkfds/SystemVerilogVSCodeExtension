@@ -1,6 +1,11 @@
 # 現在の状態
 
-- 最終更新: **task enable の引数 hint を修正**。function は
+- 最終更新: **module instance の ordered port connection の hint を修正**。
+  `while (!word.Eof && ...)` の条件で EOF を除外していたため、本体先頭の
+  EOF hint が**決して発火せず**、位置接続は**全位置で popup が出なかった**
+  （named 接続は別関数なので正常だった）。
+  詳細は下の「module instance の port connection hint」。
+- 直前: **task enable の引数 hint を修正**。function は
   `ListOfArguments`、**task は `TaskEnable.parseCreate` の別ループ**で、
   そちらは `,` の EOF 判定の順序が逆だったため**引数 2 個目以降が全て出なかった**。
   詳細は下の「task enable の引数 hint は別ループ」。
@@ -117,6 +122,33 @@
 - **デバッグの勘所**: `Console.Error` はテスト出力に出ない。一時的に
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
+
+### module instance の port connection hint (確定)
+
+- **引数 hint の経路は 4 本ある**。1 つ直しても他は直らないので、変更時は全部見る:
+  1. function call … `ListOfArguments.ParseListOfArguments`
+  2. task enable … `TaskEnable.parseCreate`
+  3. **module instance の ordered (位置) 接続 …
+     `ModuleInstantiation.parseOrderedPortConnections`**
+  4. **module instance の named (`.port(expr)`) 接続 …
+     `ModuleInstantiation.parseNamedPortConnection`**
+- **症状（実測、3 port の子 module）**: **ordered 接続は全位置で null**
+  （`u_child(` / `u_child(1` / `u_child(1,` / `u_child(1, 2` / `u_child(1, 2,`）。
+  **named 接続は正常**（`.alpha(` → alpha、`.alpha(1, .beta(` → beta）。
+- **原因**: `while (!word.Eof && word.Text != ")")` の**ループ条件で EOF を除外**
+  していたのに、その本体の先頭に「EOF なら hint」の判定があった。条件で除外済み
+  なので**その hint は決して発火しない**。関数に入った時点で既に EOF の場合
+  （`u_child(` の直後）はループに**一度も入らず**に抜けていた。
+- **修正**: `while (true)` にして**本体の先頭で EOF を判定**し、その後
+  `if (word.Eof || word.Text == ")") break;` で抜ける。
+- 実測（alpha / beta / gamma）:
+  - 修正前: `u_child(` / `u_child(1` / `u_child(1,` / `u_child(1, 2` /
+    `u_child(1, 2,` → **全て null**
+  - 修正後: alpha / alpha / beta / beta / gamma
+- テスト: `SignatureHelp_OrderedPortConnection_NamesThePortBeingConnected`（5 件。
+  修正を戻すと 5 件とも落ちる）と
+  `SignatureHelp_NamedPortConnection_NamesThePortBeingConnected`（2 件、
+  named が壊れていないことを固定）。
 
 ### task enable の引数 hint は別ループ (確定)
 

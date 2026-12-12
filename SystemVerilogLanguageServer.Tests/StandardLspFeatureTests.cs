@@ -183,6 +183,96 @@ public class StandardLspFeatureTests : IDisposable
         Assert.Contains(expected, signatures[0].GetProperty("label").GetString()!);
     }
 
+    /// <summary>
+    /// Ordered (positional) port connections must show the port being connected.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// They showed NO popup at all, at any position. The loop was
+    /// <c>while (!word.Eof &amp;&amp; word.Text != ")")</c> with the
+    /// "EOF just after <c>(</c> / <c>,</c>" hint at the top of the body - a
+    /// condition the loop had already excluded, so that hint could never fire.
+    /// </para>
+    /// <para>
+    /// Named connections (<c>.port(sig)</c>) are a DIFFERENT function and were
+    /// already working; both are pinned here because the two paths drifted.
+    /// </para>
+    /// </remarks>
+    [Theory]
+    [InlineData("", "alpha")]        // u_child(          -> first port
+    [InlineData("1", "alpha")]       // u_child(1         -> still the first
+    [InlineData("1,", "beta")]       // u_child(1,        -> the second
+    [InlineData("1, 2", "beta")]     // u_child(1, 2      -> still the second
+    [InlineData("1, 2,", "gamma")]   // u_child(1, 2,     -> the third
+    public void SignatureHelp_OrderedPortConnection_NamesThePortBeingConnected(
+        string connections, string expected)
+    {
+        string text =
+            "module child(input int alpha, input int beta, input int gamma);\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  child u_child(" + connections + "\n"
+            + "endmodule\n";
+        string uri = WriteFile("ordered.sv", text);
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        int caret = text.LastIndexOf("u_child(", StringComparison.Ordinal) + 8 + connections.Length;
+        JsonElement result = Request(handler, "textDocument/signatureHelp", new
+        {
+            textDocument = new { uri },
+            position = PositionAt(text, caret),
+        });
+
+        Assert.NotEqual(JsonValueKind.Null, result.ValueKind);
+        Assert.Contains(expected,
+            result.GetProperty("signatures")[0].GetProperty("label").GetString()!);
+    }
+
+    /// <summary>
+    /// Named port connections name the port they connect (already worked; kept
+    /// so the ordered fix cannot silently break the other path).
+    /// </summary>
+    [Theory]
+    [InlineData(".alpha(", "alpha")]
+    [InlineData(".alpha(1, .beta(", "beta")]
+    public void SignatureHelp_NamedPortConnection_NamesThePortBeingConnected(
+        string connections, string expected)
+    {
+        string text =
+            "module child(input int alpha, input int beta, input int gamma);\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  child u_child(" + connections + "\n"
+            + "endmodule\n";
+        string uri = WriteFile("named.sv", text);
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        int caret = text.LastIndexOf("u_child(", StringComparison.Ordinal) + 8 + connections.Length;
+        JsonElement result = Request(handler, "textDocument/signatureHelp", new
+        {
+            textDocument = new { uri },
+            position = PositionAt(text, caret),
+        });
+
+        Assert.NotEqual(JsonValueKind.Null, result.ValueKind);
+        Assert.Contains(expected,
+            result.GetProperty("signatures")[0].GetProperty("label").GetString()!);
+    }
+
+    /// <summary>Converts a document offset into an LSP position.</summary>
+    private static object PositionAt(string text, int index)
+    {
+        int line = 0;
+        int lineStart = 0;
+        for (int i = 0; i < index && i < text.Length; i++)
+        {
+            if (text[i] == '\n') { line++; lineStart = i + 1; }
+        }
+        return new { line, character = index - lineStart };
+    }
+
     [Fact]
     public void FoldingRange_ReturnsTheModuleBody()
     {
