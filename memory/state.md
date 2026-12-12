@@ -1,6 +1,10 @@
 # 現在の状態
 
-- 最終更新: **partial parse に caret までのテキストを渡すよう修正**。
+- 最終更新: **task enable の引数 hint を修正**。function は
+  `ListOfArguments`、**task は `TaskEnable.parseCreate` の別ループ**で、
+  そちらは `,` の EOF 判定の順序が逆だったため**引数 2 個目以降が全て出なかった**。
+  詳細は下の「task enable の引数 hint は別ループ」。
+- 直前: **partial parse に caret までのテキストを渡すよう修正**。
   `f(1,` の hint が `alpha`（本来 `beta`）になる問題の原因は **部分 parse に
   渡すテキストの切り方**だった（`CandidateStartIndex` = 最後のトークンの先頭で
   切っていたため、`(` や `,` が落ちていた）。**popup / 補完は partial parse 方式の
@@ -113,6 +117,26 @@
 - **デバッグの勘所**: `Console.Error` はテスト出力に出ない。一時的に
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
+
+### task enable の引数 hint は別ループ (確定)
+
+- **function と task で引数ループが別物**。function は
+  `ListOfArguments.ParseListOfArguments`、**task は
+  `TaskEnable.parseCreate` の独自ループ**。片方を直しても他方は直らない。
+- **task 側の症状**（実測、3 引数 task）: `t2(` と `t2(1` は出るが、
+  **`t2(1,` / `t2(1, 2` / `t2(1, 2,` は全部 null**（引数 2 以降が出ない）。
+- **原因**: `,` の分岐が `word.Eof` を**現在のトークンがまだ `,` の時点**で
+  見ていた（`,` は絶対に EOF ではないのでこの hint は**一度も発火しない**）。
+  そのまま `MoveNext()` + `portCount++` すると、末尾では**空トークン**に着地し、
+  `while (!word.Eof)` が偽になってループを抜ける。hint を出さないまま
+  `") required"` エラーへ落ちていた。
+- **修正**: `,` を**先に `MoveNext()` して `portCount++` し、その後で**
+  `word.Eof` を判定して hint を出す（`ListOfArguments` と同じ順序に揃えた）。
+- テスト: `StandardLspFeatureTests.SignatureHelp_TaskEnable_NamesTheArgumentBeingTyped`
+  （5 ケース。`TaskEnable.cs` の修正を戻すと 3 件落ちる）。
+- **注意**: 引数が足りている時に余分な `,` を打つと `portCount == PortsList.Count`
+  で `too many expressions` になり hint は出ない（仕様どおり。テストは
+  3 引数 task に対して 3 個目までを確認している）。
 
 ### MouseOver popup は hint content から作る (確定)
 

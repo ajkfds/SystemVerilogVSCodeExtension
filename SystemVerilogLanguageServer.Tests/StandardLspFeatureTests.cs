@@ -133,6 +133,56 @@ public class StandardLspFeatureTests : IDisposable
         Assert.Contains(expected, label);
     }
 
+    /// <summary>
+    /// The same argument hint must work for a TASK enable, which the parser
+    /// walks with its own loop (<c>TaskEnable.parseCreate</c>) rather than
+    /// through <c>ListOfArguments</c>.
+    /// </summary>
+    /// <remarks>
+    /// That loop had the comma check in the wrong order: it asked
+    /// <c>word.Eof</c> while the current token was still the <c>,</c> (never
+    /// EOF), then stepped past the comma and landed on the empty token at the
+    /// end, where <c>while (!word.Eof)</c> exited - so the popup showed nothing
+    /// for every argument after the first.
+    /// </remarks>
+    [Theory]
+    [InlineData("", "alpha")]        // t2(          -> first argument
+    [InlineData("1", "alpha")]       // t2(1         -> still the first
+    [InlineData("1,", "beta")]       // t2(1,        -> the second
+    [InlineData("1, 2", "beta")]     // t2(1, 2      -> still the second
+    [InlineData("1, 2,", "gamma")]   // t2(1, 2,     -> the third
+    public void SignatureHelp_TaskEnable_NamesTheArgumentBeingTyped(string arguments, string expected)
+    {
+        string text =
+            "module top;\n"
+            + "  task automatic t2(input int alpha, input int beta, input int gamma);\n"
+            + "  endtask\n"
+            + "  initial t2(" + arguments + "\n"
+            + "endmodule\n";
+        string uri = WriteFile("tasksig.sv", text);
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        // LastIndexOf: the task's own declaration also contains "t2(".
+        int caret = text.LastIndexOf("t2(" + arguments, StringComparison.Ordinal) + 3 + arguments.Length;
+        int line = 0, lineStart = 0;
+        for (int i = 0; i < caret; i++)
+        {
+            if (text[i] == '\n') { line++; lineStart = i + 1; }
+        }
+
+        JsonElement result = Request(handler, "textDocument/signatureHelp", new
+        {
+            textDocument = new { uri },
+            position = new { line, character = caret - lineStart },
+        });
+
+        Assert.NotEqual(JsonValueKind.Null, result.ValueKind);
+        JsonElement signatures = result.GetProperty("signatures");
+        Assert.True(signatures.GetArrayLength() > 0, "expected one signature hint");
+        Assert.Contains(expected, signatures[0].GetProperty("label").GetString()!);
+    }
+
     [Fact]
     public void FoldingRange_ReturnsTheModuleBody()
     {
