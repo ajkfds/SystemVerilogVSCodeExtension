@@ -1,6 +1,10 @@
 # 現在の状態
 
-- 最終更新: **module instance の ordered port connection の hint を修正**。
+- 最終更新: **既存 `( )` に caret を移した時の popup を調査**。
+  **server 側は正常**（`(` の上以外の全位置で正しい hint を返す）。
+  クライアントがトリガ文字 `(` `,` でしか要求を出していないことが原因。
+  詳細は下の「既存の `( )` に caret を移した時の popup」。
+- 直前: **module instance の ordered port connection の hint を修正**。
   `while (!word.Eof && ...)` の条件で EOF を除外していたため、本体先頭の
   EOF hint が**決して発火せず**、位置接続は**全位置で popup が出なかった**
   （named 接続は別関数なので正常だった）。
@@ -122,6 +126,37 @@
 - **デバッグの勘所**: `Console.Error` はテスト出力に出ない。一時的に
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
+
+### 既存の `( )` に caret を移した時の popup (調査結果・server 側は正常)
+
+- **報告**: `(` を打つと最初の候補 popup が出るが、**`( )` が最初から書いてあって
+  その間に caret を移すと出ない**。
+- **server 側は正常だった**（実測）。`u_child(  )` の各位置:
+
+  | caret | 結果 |
+  |---|---|
+  | `(` の上 | null |
+  | `(` の直後 / 空白上 / `)` の直前 | **alpha**（正しい） |
+  | `)` の上 | **alpha**（正しい） |
+
+  module ordered / function / task / named 接続の**4 経路すべて**で同じ。
+  **`(` の上だけ null が正しい**（call の開始記号の上であり、引数リストの
+  「中」ではない）。
+- **したがって原因はクライアント側**。`extension.js` は
+  `registerSignatureHelpProvider(selector, provider, '(', ',')` と
+  **トリガ文字 `(` `,` のみ**を登録しており、`toSignatureHelp` は server の応答を
+  そのまま `vscode.SignatureHelp` に写している（変換の欠落は無い）。
+  つまり「`(` を打った時」以外は**クライアントが要求を出していない**。
+- **server 側の修正は不要だった**（一度 4 ファイルに EOF 判定の変更を入れたが、
+  計測の結果すべて既存コードで正しく動いていたため**撤回**）。
+- **教訓（プローブの罠）**: 最初のプローブは `open = LastIndexOf(marker) + 8`
+  としており、これは `(` の**次**の位置。そこに offset 3 を足すと `)` を越えて
+  **文書末尾の外**を指し、null を「バグ」と誤認した。offset は
+  `LastIndexOf(marker) + marker.Length - 1`（= `(` の位置）を基準に取り、
+  `text[caret]` を必ずログに出すこと。
+- テスト: `SignatureHelp_CaretInsideExistingParentheses_ShowsTheHint`
+  （3 経路 × caret 直前 `)`）。**回帰ピンであって修正ではない**ので、
+  失敗したら server 側の退行として扱う。
 
 ### module instance の port connection hint (確定)
 

@@ -261,6 +261,73 @@ public class StandardLspFeatureTests : IDisposable
             result.GetProperty("signatures")[0].GetProperty("label").GetString()!);
     }
 
+    /// <summary>
+    /// The hint is available at EVERY position inside parentheses that are
+    /// already written, not only when <c>(</c> has just been typed.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is a regression pin, not a fix: measured against the server, all
+    /// three positions between the parentheses already answered correctly
+    /// before this test existed. It is recorded because the CLIENT-side report
+    /// ("no popup when the caret is moved into an existing <c>( )</c>") could
+    /// not be reproduced here, so the server behaviour needs to stay pinned
+    /// while the client side is investigated.
+    /// </para>
+    /// <para>
+    /// Only the position ON the <c>(</c> itself returns null, which is correct:
+    /// the caret is on the call's opening delimiter, not inside the list.
+    /// </para>
+    /// <para>
+    /// All three call kinds are covered because each has its own loop.
+    /// </para>
+    /// </remarks>
+    [Theory]
+    [InlineData("child u_child(", "alpha")]      // module, ordered
+    [InlineData("initial r = add2(", "alpha")]   // function
+    [InlineData("initial t2(", "alpha")]         // task
+    public void SignatureHelp_CaretInsideExistingParentheses_ShowsTheHint(
+        string callPrefix, string expected)
+    {
+        // The call's parens are already written and the caret sits inside them.
+        // Same shape as the measurement: the callee is declared in the same file
+        // and the call is on one line of its own.
+        string text =
+            "function int add2(input int alpha, input int beta);\n"
+            + "return 0;\n"
+            + "endfunction\n"
+            + "module child(input int alpha, input int beta);\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  int r;\n"
+            + "  task automatic t2(input int alpha, input int beta);\n"
+            + "  endtask\n"
+            + "  " + callPrefix + "  )\n"
+            + "endmodule\n";
+        // Bare handler (no workspace initialize): this is the setup the
+        // reproduction was measured with, and it is enough - the callee is in
+        // the same file.
+        string uri = "file:///inside.sv";
+        LspHandler handler = new(new InMemorySystemVerilogCore());
+        DidOpen(handler, uri, text);
+
+        // Caret between the parentheses (just before the closing one). The
+        // prefix already ends with "(", and two spaces follow it.
+        int caret = text.LastIndexOf(callPrefix, StringComparison.Ordinal)
+            + callPrefix.Length + 2;
+        Assert.Equal(')', text[caret]);
+        Assert.Equal("  )", text.Substring(caret - 2, 3));
+        JsonElement result = Request(handler, "textDocument/signatureHelp", new
+        {
+            textDocument = new { uri },
+            position = PositionAt(text, caret),
+        });
+
+        Assert.NotEqual(JsonValueKind.Null, result.ValueKind);
+        string label = result.GetProperty("signatures")[0].GetProperty("label").GetString()!;
+        Assert.True(label.Contains(expected), $"label='{label}' expected='{expected}'");
+    }
+
     /// <summary>Converts a document offset into an LSP position.</summary>
     private static object PositionAt(string text, int index)
     {
