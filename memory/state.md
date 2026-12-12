@@ -144,7 +144,7 @@
 
 ### hover の色: inline HTML は `color` のみ・`supportHtml` はプロパティ (確定)
 
-- **結論: inline HTML で色が出る**（実機で確認）。ただし条件が 3 つある。
+- **結論: inline HTML で色が出る**（実機で確認）。条件は次のとおり。
   1. **`style` には `color` / `background-color`（6桁hex）だけを書く**。
      `font-family` / `white-space` などを混ぜると **`style` 属性ごと捨てられる**。
      これが「色が出ない」の真因だった（`white-space:pre` を wrapper に付けていた）。
@@ -153,9 +153,10 @@
   2. **`supportHtml` はプロパティ**。コンストラクタの第2引数は
      `supportThemeIcons`（codicon 用）で**別物**。
      `new MarkdownString(body, true)` では `supportHtml` は false のまま。
-  3. **`isTrusted` も必要**（実測）。`supportHtml = true` だけでは
-     `supportHtml=true isTrusted=false` で**色が出なかった**。両方 true で色が出る。
-     issue に明記が無くても、実機では両方必要だった。
+  3. **`isTrusted` は不要**（実測・最終）。markup が正しければ
+     `supportHtml = true` だけで色が出る。trust を外せるので露出は増えない。
+
+
      ラベルにはファイル内容（信号名・コメント）が入るため、
      **全 run を `WebUtility.HtmlEncode` する**のが前提条件
      （`Hover_HtmlForm_EncodesFileContent` で固定）。
@@ -191,7 +192,7 @@
   | 形式 | 色の出どころ | 正確さ | 信頼 |
   |---|---|---|---|
   | **fence**（`systemverilog-hover`） | TextMate grammar が**テキストから再導出** | テキストで判別できる色のみ | 不要 |
-  | **inline HTML** | C# が **palette index をそのまま** `style` に埋める | **全 run が正確** | **要 `isTrusted`** |
+  | **inline HTML** | C# が **palette index をそのまま** `style` に埋める | **全 run が正確** | 不要（`supportHtml` のみ） |
 - **既定は HTML**（`systemverilogLsp.hoverHtml`、default `true`）。fence は
   `false` で残る。
 - **経路**:
@@ -200,7 +201,7 @@
   - server: `LspHandler.ReadHoverHtmlCapability` → `LspServerOptions.HoverHtml`
   - `HandleHover` が `VerilogLabelHtml.ToHtml` / `BuildLabelMarkdown` を選ぶ
   - client: `isHtmlHover(body)` が `<div style="` を見て
-    **`supportHtml = true` + `isTrusted = true`** を設定
+    **`supportHtml = true`** を設定（`isTrusted` は付けない）
 - **判定は設定ではなく MARKUP で行う**。server が形式を決めるので、
   設定だけ見て trust すると「server がまだ fence なのに trusted」になる。
 - **`isTrusted` のリスクと対処**:

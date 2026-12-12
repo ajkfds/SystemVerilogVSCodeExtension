@@ -434,7 +434,7 @@ public class WebviewScriptTests
         Assert.True(end > hover, "could not bound the hover provider");
         string body = text.Substring(hover, end - hover);
 
-        // The detector must gate both trust flags, not just supportHtml.
+        // The detector must gate supportHtml on the markup.
         Assert.Contains("isHtmlHover", body);
         Assert.Contains("supportHtml", body);
         Assert.Contains("isTrusted", body);
@@ -453,9 +453,10 @@ public class WebviewScriptTests
         // isTrusted must be TRUE as well. Measured: supportHtml = true with
         // isTrusted = false rendered the text with no colour at all, so both
         // flags are required for the inline colours to survive.
-        Assert.Contains("md.isTrusted = true;", body);
-        int trusted = body.IndexOf("md.isTrusted = true;", StringComparison.Ordinal);
-        Assert.True(trusted > guard, "the flag must sit inside the markup check");
+        // isTrusted must NOT be granted: with valid markup, supportHtml alone
+        // renders the colours, and trusting the markdown would widen the surface
+        // for nothing (a hover label carries file content).
+        Assert.DoesNotContain("md.isTrusted = true", body);
     }
 
     /// <summary>
