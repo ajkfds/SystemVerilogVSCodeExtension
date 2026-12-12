@@ -1,6 +1,11 @@
 # 現在の状態
 
-- 最終更新: **編集で instance を足したら RTL Hierarchy を自動 push**。
+- 最終更新: **`RegisterNameSpace` のロックがファイル呼び出しを跨いでいたのを修正**。
+  `// @project` instance を含むファイルを編集すると**色が消え、RTL Hierarchy の
+  子ノードも消える**、そして **`Register` の `EnterWriteLock` でデッドロックする**
+  という 2 つの報告は**同一の原因**。詳細は下の
+  「名前空間のロックはファイル呼び出しを跨がない」。
+- 直前: **編集で instance を足したら RTL Hierarchy を自動 push**。
   `didChange` は re-parse するのに何も通知していなかった（クリックか保存まで
   ツリーが古いまま）。re-parse 前後の **instance 列の指紋**を比べ、変わった時だけ
   `rtl/hierarchyInvalidated` を push する。詳細は下の
@@ -68,6 +73,52 @@
 - workspace 外のファイルは **rootless project** に落ちる (parse はされるが
   どの名前空間にも入らない)。workspace project に吸わせない。
 - 詳細: `memory/history/archive-01.md`
+
+### 名前空間のロックはファイル呼び出しを跨がない (確定)
+
+- **報告は 2 つ、原因は 1 つ**:
+  1. `// @project` の module instance を含むファイルを**編集**すると、
+     色が消え、RTL Hierarchy からも子ノードが消える。**ノードをクリックした
+     場合は正しく parse される**。
+  2. `RegisterNameSpace.Register` の `EnterWriteLock` で**デッドロックする**。
+- **原因**: `RegisterNameSpace` が**読み取りロックを持ったままファイルを呼んで
+  いた**。`IVerilogNameSpaceFile.FindRootNamedElement` は parse 結果を読むが、
+  未 parse のファイルでは**その読みが parse そのもの**。parse は最後に
+  `VerilogParser.RegisterRootElements` → `Register` を呼ぶので、
+  **同じ名前空間の書き込みロック**を取りに行く:
+  - 同一スレッド → `LockRecursionPolicy.NoRecursion` なので
+    `LockRecursionException`（parse が途中で落ちる）
+  - 別スレッド → 素のデッドロック（こちらの待つ `_buildLock` を、相手が
+    書き込みロック待ちのまま握っている）
+- **`// @project` が引き金になる理由**: `ModuleInstantiation` は
+  **target project の** `DefinitionNameSpace.Get(moduleName)` を引く
+  (`ModuleInstantiation.cs:276`)。その読みが target のファイルを build する。
+- **編集で出て、クリックで出ない理由**: クリック経路 (`HandleReparse` →
+  `RebuildAsInstance` → `ParseAndApplyInstance`) は名前空間ロックを取らずに
+  1 ファイルだけ parse する。編集経路 (`didChange` → `Rebuild`) は
+  名前空間引きを経由する。`Rebuild` は parse の**前に** `_allElements` /
+  `_buildingBlocks` / `_members` を消しているので、例外で抜けると
+  以降の読み手は空ファイルを見る:
+  - `GetTokens()` → `EnsureBuilt()` が投げる ⇒ **semantic tokens が空（色が消える）**
+  - `GetTreeNodeChildren` → `EnsureBuiltForResolve()` → `Rebuild()` が投げ、
+    `InMemorySystemVerilogCore.cs:2182` で catch ⇒ 空スナップショット ⇒
+    **子ノードが消える**
+- **修正**: ロックは**表の引き込みだけ**に使い、`FindRootNamedElement` /
+  述語の適用は**ロックを離してから**行う。
+  - `Get(name)`: `GetFile(name)`（表引き）→ ロック解放 → ファイルを読む
+  - `GetNameList(pred)`: キー一覧をコピー → ロック解放 → 各名前を `Get` →
+    述語を適用
+  - `GetFile` は表引きだけなのでロック内でよい（不変条件をコメントに明記）
+- **テスト**:
+  - `RegisterNameSpaceLockTests`（Core のロック規約を直接固定。旧コードでは
+    `LockRecursionException` で落ちる）
+  - `CrossProjectHierarchyTests.EditingWithoutAClickFirst_KeepsColoursAndChildren`
+    （報告そのもの。旧コードで再現することを確認済み）
+- **再現に要る条件（重要）**: 既定の `MaxEagerParseFiles` (200) 以下だと
+  `initialize` で**全ファイルが full parse される**ので、依存は既に build
+  済みで入れ子 parse が起きない。テストは `MaxEagerParseFiles = 0` にした上で
+  **依存ファイルを `SetText` で未 build に戻して**再現を確定させている
+  （背景 parse との競合でフレーキーにしないため）。
 
 ### 編集で instance が変わったら自動 push (確定)
 
@@ -596,6 +647,11 @@
     という不変条件は今後も壊しやすい。新しい reader を足す時は
     `_parsedDocument` を直接読まず `ParsedDocument` (lock を取る) か
     `HasHierarchyChildren` の意味を確認すること。
+11b. **`RegisterNameSpace` にメンバーを足す時**: **ロックを持ったまま
+    `IVerilogNameSpaceFile` を触らない**（触ると parse が走り、その parse が
+    `Register` で書き込みロックを取りに来る）。表引きはロック内、ファイルの
+    読み出し・述語の適用はロック外、という形を守ること。詳細は
+    「名前空間のロックはファイル呼び出しを跨がない」。
 12. ~~Messages の 1 カラム化を実機で確認する~~ → `testRtl/README.md` の
     「6. Messages is one column」。自動テストは行テキストまで。
     狭い Auxiliary Bar で折り返しが読めるかは GUI でしか分からない。

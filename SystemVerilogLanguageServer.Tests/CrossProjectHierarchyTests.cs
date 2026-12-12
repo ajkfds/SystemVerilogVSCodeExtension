@@ -67,8 +67,23 @@ public class CrossProjectHierarchyTests : IDisposable
 
     /// <summary>Initializes a handler with BOTH workspace folders open.</summary>
     private LspHandler CreateHandler()
+        => CreateHandler(new LspServerOptions());
+
+    /// <summary>
+    /// Initializes a handler with BOTH workspace folders open and
+    /// <paramref name="options"/> applied.
+    ///
+    /// <para>
+    /// The options matter for the index-only case: a workspace at or below
+    /// <see cref="LspServerOptions.MaxEagerParseFiles"/> is fully parsed during
+    /// <c>initialize</c>, so every dependency is already built before any edit
+    /// arrives. Only above that threshold is a dependency left index-only - the
+    /// state in which resolving it is what parses it.
+    /// </para>
+    /// </summary>
+    private LspHandler CreateHandler(LspServerOptions options)
     {
-        LspHandler handler = new(new InMemorySystemVerilogCore());
+        LspHandler handler = new(new InMemorySystemVerilogCore()) { Options = options };
         string initialize = JsonSerializer.Serialize(new
         {
             processId = 1,
@@ -406,6 +421,77 @@ public class CrossProjectHierarchyTests : IDisposable
     /// The style must be a NAME, never a colour: a host maps it onto its own
     /// palette, which is what keeps the tree theme-aware.
     /// </summary>
+    /// <summary>
+    /// Editing a file that instantiates a cross-project module must keep BOTH
+    /// its colours and its hierarchy children, <b>without a click first</b>.
+    ///
+    /// <para>
+    /// This is the reported symptom, and the difference from
+    /// <see cref="EditingThenSaving_KeepsTheCrossProjectChild"/> is the ORDER:
+    /// there the node is expanded before the edit, so the dependency was already
+    /// parsed when the edit arrived. Here the edit is the FIRST thing that
+    /// happens, so resolving <c>borrowed // @project projB</c> is what parses
+    /// projB - from inside the name-space lookup.
+    /// </para>
+    ///
+    /// <para>
+    /// <b>Why that used to break everything at once.</b> The lookup held the
+    /// name space's read lock while asking the declaring file for its element,
+    /// and that read is a parse; the parse registers its declarations back into
+    /// the same name space, i.e. asks for the write lock. With
+    /// <c>NoRecursion</c> that throws <c>LockRecursionException</c>, aborting
+    /// the parse half-way. <c>Rebuild</c> has already cleared the symbol tables
+    /// by then, so every later reader sees an empty file: no semantic tokens
+    /// (the colours vanish) and no instance children (the tree node empties).
+    /// A click did not hit it because the click path parses one file without
+    /// holding a name-space lock.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void EditingWithoutAClickFirst_KeepsColoursAndChildren()
+    {
+        File.WriteAllText(Path.Combine(_rootB, "borrowed.sv"), "module borrowed; endmodule\n");
+        string topPath = Path.Combine(_rootA, "top.sv");
+        File.WriteAllText(topPath, CrossProjectTopText);
+
+        LspHandler handler = CreateHandler(new LspServerOptions { MaxEagerParseFiles = 0 });
+        DidOpen(handler, topPath, CrossProjectTopText);
+        string uri = new Uri(topPath).AbsoluteUri;
+
+        // Make the dependency genuinely UNBUILT. With the default threshold a
+        // 2-file workspace is fully parsed during initialize (and even with the
+        // threshold at 0 the background parse usually wins the race), so the
+        // lookup below would read an existing result and never parse anything.
+        // Setting the text drops the symbol tables and marks the file unbuilt -
+        // exactly the state a lazily-indexed workspace is in - which makes the
+        // lookup the thing that parses it.
+        InMemoryProject projectB = (InMemoryProject)typeof(LspHandler)
+            .GetMethod("GetOrCreateProjectForUri",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(handler, new object[] { new Uri(Path.Combine(_rootB, "borrowed.sv")).AbsoluteUri })!;
+        InMemoryFile borrowed = (InMemoryFile)projectB.FindFile(
+            new Uri(Path.Combine(_rootB, "borrowed.sv")).AbsoluteUri)!;
+        borrowed.SetText("module borrowed; endmodule\n");
+
+        // The edit comes FIRST: nothing has expanded the tree yet, so projB is
+        // still unparsed and the lookup below is what parses it.
+        const string edited = CrossProjectTopText + "\n";
+        SendNotification(handler, "textDocument/didChange", new
+        {
+            textDocument = new { uri, version = 2 },
+            contentChanges = new[] { new { text = edited } },
+        });
+
+        // The colours are still there...
+        JsonElement tokens = Request(handler, "textDocument/semanticTokens/full",
+            new { textDocument = new { uri } });
+        Assert.True(tokens.GetProperty("data").GetArrayLength() > 0,
+            "an edit must not leave the file without semantic tokens");
+
+        // ...and so is the cross-project child.
+        FindNode(ExpandFile(handler, topPath), "u_borrowed");
+    }
+
     [Fact]
     public void LabelStyle_IsSemantic_NotAColour()
     {
