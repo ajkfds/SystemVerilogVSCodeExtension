@@ -1,8 +1,8 @@
 # 現在の状態
 
-- 最終更新: **既存 `( )` に caret を移した時の popup を調査**。
-  **server 側は正常**（`(` の上以外の全位置で正しい hint を返す）。
-  クライアントがトリガ文字 `(` `,` でしか要求を出していないことが原因。
+- 最終更新: **既存 `( )` に caret を移した時の popup を修正（クライアント）**。
+  server 側は正常だったので、`extension.js` に caret 移動で
+  `editor.action.triggerParameterHints` を実行する listener を追加した。
   詳細は下の「既存の `( )` に caret を移した時の popup」。
 - 直前: **module instance の ordered port connection の hint を修正**。
   `while (!word.Eof && ...)` の条件で EOF を除外していたため、本体先頭の
@@ -147,8 +147,22 @@
   **トリガ文字 `(` `,` のみ**を登録しており、`toSignatureHelp` は server の応答を
   そのまま `vscode.SignatureHelp` に写している（変換の欠落は無い）。
   つまり「`(` を打った時」以外は**クライアントが要求を出していない**。
+- **修正（クライアント）**: `onDidChangeTextEditorSelection` で caret 移動を拾い、
+  **`editor.action.triggerParameterHints`** を実行する。
+  - トリガ文字入力時に VS Code が内部で走らせるのと**同じコマンド**なので、
+    popup の表示 / 閉じる挙動 / 「結果なし」の扱いは VS Code のまま。
+  - 発火条件: `isSignatureHelpDocument` かつ **1 個の collapsed caret**
+    (`selections[0].isEmpty`) かつ `isInsideArgumentList`（同一行を後方走査して
+    対応の取れた `(` があるか）。**ドラッグ選択では出さない**。
+  - `isInsideArgumentList` は「要求を出すか」だけを決める**安いテキスト判定**で、
+    何を出すかは server が決める。誤検知は null が返るだけ、取りこぼしは
+    従来どおり（`(` `,` を打つまで出ない）なので、引数規則の二重実装にはならない。
+  - 開き `(` が**同一行**にある時のみ。server の partial parse も caret の行を
+    読むので、対応が取れている。
 - **server 側の修正は不要だった**（一度 4 ファイルに EOF 判定の変更を入れたが、
   計測の結果すべて既存コードで正しく動いていたため**撤回**）。
+- テスト: `WebviewScriptTests.SignatureHelp_IsReRequestedOnCaretMove`
+  （listener / コマンド / `isEmpty` / `isInsideArgumentList` の存在を固定）。
 - **教訓（プローブの罠）**: 最初のプローブは `open = LastIndexOf(marker) + 8`
   としており、これは `(` の**次**の位置。そこに offset 3 を足すと `)` を越えて
   **文書末尾の外**を指し、null を「バグ」と誤認した。offset は

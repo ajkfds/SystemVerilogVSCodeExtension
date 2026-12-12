@@ -348,6 +348,50 @@ public class WebviewScriptTests
     /// mismatch visible instead.
     /// </para>
     /// </summary>
+    /// <summary>
+    /// Signature help must be re-requested when the caret moves into parentheses
+    /// that are already written.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// VS Code only asks for signature help when a TRIGGER CHARACTER is typed, so
+    /// the provider registration alone covers "just typed <c>(</c>". Moving the
+    /// caret into an existing <c>( )</c> produced no request at all - the server
+    /// was never asked, even though it answers correctly at every position
+    /// inside the parentheses (pinned by
+    /// <c>SignatureHelp_CaretInsideExistingParentheses_ShowsTheHint</c>).
+    /// </para>
+    /// <para>
+    /// The extension therefore listens for caret moves and runs VS Code's own
+    /// <c>editor.action.triggerParameterHints</c>, so the popup's behaviour
+    /// stays VS Code's rather than being reimplemented here.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void SignatureHelp_IsReRequestedOnCaretMove()
+    {
+        string text = StripComments(ReadScript("extension.js"));
+
+        int listener = text.IndexOf("onDidChangeTextEditorSelection", StringComparison.Ordinal);
+        Assert.True(listener >= 0, "a caret-move listener must exist");
+
+        // The listener must ask VS Code for the hints; without this the caret
+        // move does nothing and the reported symptom returns.
+        int end = text.IndexOf("registerInlayHintsProvider", listener, StringComparison.Ordinal);
+        Assert.True(end > listener, "could not bound the caret-move listener");
+        string body = text.Substring(listener, end - listener);
+        Assert.Contains("editor.action.triggerParameterHints", body);
+
+        // It must only fire for a collapsed caret: a drag-selection would
+        // otherwise pop the widget up on every mouse move.
+        Assert.Contains("isEmpty", body);
+
+        // ...and only inside an argument list, so the check exists and is used.
+        Assert.Contains("isInsideArgumentList", body);
+        int helper = text.IndexOf("function isInsideArgumentList", StringComparison.Ordinal);
+        Assert.True(helper >= 0, "the argument-list check must exist");
+    }
+
     [Fact]
     public void Webview_RefusesEditsWithoutARange()
     {
