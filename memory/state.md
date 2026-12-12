@@ -153,9 +153,12 @@
   2. **`supportHtml` はプロパティ**。コンストラクタの第2引数は
      `supportThemeIcons`（codicon 用）で**別物**。
      `new MarkdownString(body, true)` では `supportHtml` は false のまま。
-  3. **`isTrusted` は不要**。`supportHtml = true` だけで `color` は通る。
-     ラベルにはファイル内容（信号名・コメント）が入るので、
-     **`isTrusted` は false のまま**にして露出を増やさない。
+  3. **`isTrusted` も必要**（実測）。`supportHtml = true` だけでは
+     `supportHtml=true isTrusted=false` で**色が出なかった**。両方 true で色が出る。
+     issue に明記が無くても、実機では両方必要だった。
+     ラベルにはファイル内容（信号名・コメント）が入るため、
+     **全 run を `WebUtility.HtmlEncode` する**のが前提条件
+     （`Hover_HtmlForm_EncodesFileContent` で固定）。
 - **ラッパー要素に style を付けない**。色は各 span に付くので不要。
   `VerilogLabelHtml.RootStyle` は削除した。
 - **検出は markup で行う**: `isHtmlHover` は `<span style="color:` を探す

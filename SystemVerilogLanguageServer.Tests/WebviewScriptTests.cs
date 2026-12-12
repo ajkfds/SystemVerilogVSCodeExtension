@@ -450,8 +450,11 @@ public class WebviewScriptTests
         // isTrusted must stay FALSE: supportHtml alone keeps `color`, and
         // trusting the markdown widens the surface for no benefit (a label
         // carries file content). The line is present so the value is explicit.
-        Assert.Contains("md.isTrusted = false;", body);
-        int trusted = body.IndexOf("md.isTrusted = false;", StringComparison.Ordinal);
+        // isTrusted must be TRUE as well. Measured: supportHtml = true with
+        // isTrusted = false rendered the text with no colour at all, so both
+        // flags are required for the inline colours to survive.
+        Assert.Contains("md.isTrusted = true;", body);
+        int trusted = body.IndexOf("md.isTrusted = true;", StringComparison.Ordinal);
         Assert.True(trusted > guard, "the flag must sit inside the markup check");
     }
 
