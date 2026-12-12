@@ -161,6 +161,8 @@
      （`Hover_HtmlForm_EncodesFileContent` で固定）。
 - **ラッパー要素を付けない**。色付き span だけを並べる。
   `div` で包むと色が出なかった（実測）。`RootTag` / `RootStyle` は削除。
+- **`style` の値はセミコロンで終える**（`color:#569CD6;`）。
+  issue の動作例がこの形で、セミコロン無しでは色が出なかった（実測）。
 - **CR を残さない**。`Net.AppendLabel` が末尾に CRLF を付けるため、
   HTML の直後に生の CR が入る。**markdown 中の生 CR でブロックが
   リテラル扱いになり、span の色が消える**（実測）。生成後に

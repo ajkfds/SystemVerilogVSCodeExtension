@@ -754,7 +754,11 @@ public class LspHandlerEndToEndTests
 
         Assert.NotNull(html);
         Assert.DoesNotContain("\r", html);
-        Assert.Contains("color:#FFC8C8", html);
+        // The style value is terminated with a semicolon, exactly as the
+        // working example in microsoft/vscode#121497 writes it.
+        Assert.Contains("color:#FFC8C8;", html);
+        // No wrapper element: a bare run of spans is what renders coloured.
+        Assert.StartsWith("<span style=", html);
     }
 
     /// <summary>
