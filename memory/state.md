@@ -1,6 +1,10 @@
 # 現在の状態
 
-- 最終更新: **MouseOver の popup を `ParsedDocument.GetHintContent` から作る**。
+- 最終更新: **関数引数の signatureHelp が「1 つ後の引数」を出していたのを修正**。
+  partial parse の caret hint は**引数の境界で必ず 1 つずれる**（`f(1,` は
+  まだ引数 0、`f(1` は hint 自体が出ない）。**本文から引数 index を数える**方式に
+  変えた。詳細は下の「引数 hint は本文から数える」。
+- 直前: **MouseOver の popup を `ParsedDocument.GetHintContent` から作る**。
   `textDocument/hover` は symbol table だけを見ていたので、**位置のメッセージが
   出ていなかった**。hint 経路 (行の簡易部分 parse) に切り替え、位置の
   メッセージ + 宣言ラベルを返す。詳細は下の
@@ -78,6 +82,35 @@
 - workspace 外のファイルは **rootless project** に落ちる (parse はされるが
   どの名前空間にも入らない)。workspace project に吸わせない。
 - 詳細: `memory/history/archive-01.md`
+
+### 引数 hint は本文から数える (確定)
+
+- **症状**: function / task の引数を入力中の popup が**1 つ後の引数の説明**を出す
+  （実測: `add3(1,` で `input beta` を期待したが `input alpha`）。
+  さらに **`add3(` と `add3(1` では何も出なかった**。
+- **原因は partial parse の caret hint (`CarletPopupItems`)**。
+  引数ループは「partial parse の終端 = caret」で止まるので、
+  - `f(1,` … caret が EOF。ループ末尾の hint が **`i` を進める前**に走るので
+    **引数 0** を指したまま。
+  - `f(1` … `Expression.ParseCreate` が `1` を読み切り、`i++` の後 EOF チェックが
+    **無い**のでループが抜けて hint が**1 つも出ない**。
+  - `f(` … `word.Eof` が立たず（末尾に `\n` があるため）最初の hint も出ない。
+  つまり**利用者が実際に打つ境界で必ずずれる**。
+- **修正**: `SignatureHelpProvider.ResolveFromText` で**本文から求める**。
+  1. caret から行頭方向へ走査し、対応の取れた `(` を探す
+     （`()` `[]` `{}` を深さで数える）。caret より前の**深さ 0 の `,` の個数**が
+     引数 index。
+  2. `(` の直前の識別子 = 呼び出し先。
+  3. `parsedDocument.GetNameSpace(index)` の名前空間を上に辿って
+     `IPortNameSpace`（`Function` / `Task_` / `LetDeclaration` / `Class`）を解決。
+     caret が parsed text の末尾だと領域が取れないので、**`GetBuildingBlockAt(index)`
+     からの解決も試す**（`f(` のケースはこれで拾える）。
+  4. `PortsList[index].GetLabel()`。
+- **partial parse の hint は fallback として残した**（本文から解決できない時だけ）。
+- **本文から数える方式の限界**: 開き `(` が**同一行**にあること（行頭より前へは
+  辿らない）。複数行に跨る呼び出しは fallback 側の挙動になる。
+- テスト: `StandardLspFeatureTests.SignatureHelp_NamesTheArgumentBeingTyped`
+  （`""` / `1` / `1,` / `1, 2` / `1, 2,` の 5 ケース。旧コードでは 5 件とも落ちる）。
 
 ### MouseOver popup は hint content から作る (確定)
 

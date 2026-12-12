@@ -69,6 +69,66 @@ public class StandardLspFeatureTests : IDisposable
         return JsonDocument.Parse(serialized).RootElement;
     }
 
+    /// <summary>
+    /// The argument hint must describe the argument being typed, not the one
+    /// before it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The popup was one argument behind, and empty for the first two arguments.
+    /// The hint came from the parser's argument loop, whose index is behind at
+    /// every boundary a user types at: the partial parse ends at the caret, so
+    /// after <c>f(1,</c> the loop's trailing hint still names argument 0, and
+    /// after <c>f(1</c> the expression parser consumes the <c>1</c> and the loop
+    /// returns before hinting at all.
+    /// </para>
+    /// <para>
+    /// The index is now counted from the text (top-level commas before the
+    /// caret), which cannot drift like that. Each case is checked separately
+    /// because the bug was different at each one.
+    /// </para>
+    /// </remarks>
+    [Theory]
+    [InlineData("", "alpha")]        // f(          -> first argument
+    [InlineData("1", "alpha")]       // f(1         -> still the first
+    [InlineData("1,", "beta")]       // f(1,        -> the second
+    [InlineData("1, 2", "beta")]     // f(1, 2      -> still the second
+    [InlineData("1, 2,", "gamma")]   // f(1, 2,     -> the third
+    public void SignatureHelp_NamesTheArgumentBeingTyped(string arguments, string expected)
+    {
+        string text =
+            "function int add3(input int alpha, input int beta, input int gamma);\n"
+            + "  return alpha + beta + gamma;\n"
+            + "endfunction\n"
+            + "module top;\n"
+            + "  int r;\n"
+            + "  initial r = add3(" + arguments + "\n"
+            + "endmodule\n";
+        string uri = WriteFile("sig.sv", text);
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        // Caret at the very end of what has been typed.
+        int caret = text.IndexOf("add3(" + arguments, StringComparison.Ordinal) + 5 + arguments.Length;
+        int line = 0, lineStart = 0;
+        for (int i = 0; i < caret; i++)
+        {
+            if (text[i] == '\n') { line++; lineStart = i + 1; }
+        }
+
+        JsonElement result = Request(handler, "textDocument/signatureHelp", new
+        {
+            textDocument = new { uri },
+            position = new { line, character = caret - lineStart },
+        });
+
+        Assert.NotEqual(JsonValueKind.Null, result.ValueKind);
+        JsonElement signatures = result.GetProperty("signatures");
+        Assert.True(signatures.GetArrayLength() > 0, "expected one signature hint");
+        string label = signatures[0].GetProperty("label").GetString()!;
+        Assert.Contains(expected, label);
+    }
+
     [Fact]
     public void FoldingRange_ReturnsTheModuleBody()
     {
