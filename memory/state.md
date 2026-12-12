@@ -1,6 +1,11 @@
 # 現在の状態
 
-- 最終更新: **port popup の port 名に色を付けた**。popup の中身は
+- 最終更新: **hover の色を 2 形式にした**（fence / inline HTML）。
+  C# が palette index をそのまま `style` に埋める HTML 形式を追加し、
+  client が initialize で `rtlHoverHtml` を宣言、`supportHtml` + `isTrusted`
+  で色を出す。**既定は HTML**。全テキストは HTML エンコードする。
+  詳細は下の「hover の色は 2 形式: fence と inline HTML」。
+- 直前: **port popup の port 名に色を付けた**。popup の中身は
   `Port.GetLabel()`（run に Keyword / Number / Net を持つ）だが、色は
   fence + TextMate grammar がテキストから再導出するため、
   **port 名だけ判別できず無色**だった。宣言形にマッチして末尾を capture する
@@ -136,6 +141,41 @@
 - **デバッグの勘所**: `Console.Error` はテスト出力に出ない。一時的に
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
+
+### hover の色は 2 形式: fence と inline HTML (確定)
+
+- **2 つの描画形式を持つ**。どちらを送るかは **client が initialize で宣言**する:
+  | 形式 | 色の出どころ | 正確さ | 信頼 |
+  |---|---|---|---|
+  | **fence**（`systemverilog-hover`） | TextMate grammar が**テキストから再導出** | テキストで判別できる色のみ | 不要 |
+  | **inline HTML** | C# が **palette index をそのまま** `style` に埋める | **全 run が正確** | **要 `isTrusted`** |
+- **既定は HTML**（`systemverilogLsp.hoverHtml`、default `true`）。fence は
+  `false` で残る。
+- **経路**:
+  - client → `initialize` の `capabilities.experimental.rtlHoverHtml`
+    （`experimental` は vendor 拡張の標準の置き場。古い server は無視する）
+  - server: `LspHandler.ReadHoverHtmlCapability` → `LspServerOptions.HoverHtml`
+  - `HandleHover` が `VerilogLabelHtml.ToHtml` / `BuildLabelMarkdown` を選ぶ
+  - client: `isHtmlHover(body)` が `<div style="` を見て
+    **`supportHtml = true` + `isTrusted = true`** を設定
+- **判定は設定ではなく MARKUP で行う**。server が形式を決めるので、
+  設定だけ見て trust すると「server がまだ fence なのに trusted」になる。
+- **`isTrusted` のリスクと対処**:
+  - 危険の本体は **LSP の乗っ取りではなく「開いたファイルの内容」**。
+    ラベルには信号名・コメントが入る（`Port.cs` / `Net.cs`）ので、
+    細工した `.sv` を開いて hover するだけで成立する。
+  - LSP 乗っ取り経路は `isTrusted` とほぼ無関係（LSP は元々任意コード実行可能）。
+  - **対処: `VerilogLabelHtml.ToHtml` が全テキストを `WebUtility.HtmlEncode`**。
+    `style` の値は palette 由来の固定文字列でユーザー入力ではない。
+  - テスト: `Hover_HtmlForm_EncodesFileContent`（`<img onerror>` / `&` / `"` / `'`）。
+- **テスト**:
+  - `Hover_FormFollowsHoverHtmlOption`（両形式）
+  - `Hover_HtmlForm_ColoursThePortNameFromThePalette`（`#569CD6` / `#FFC8C8`）
+  - `HoverHtml_IsDetectedFromTheMarkupOnly`（fence を trust しない）
+  - `WebviewScriptTests.Hover_MarksOnlyTheHtmlFormAsTrusted`
+- **未対応**: HTML 形式にすると **grammar は不要**になるが、`false` 用に残して
+  ある。HTML 一本にするなら `HoverGrammar.cs` / `syntaxes/*.json` /
+  `HoverGrammarTests` を削除できる（保守はむしろ軽くなる）。
 
 ### hover の色は grammar が持つ (確定)
 

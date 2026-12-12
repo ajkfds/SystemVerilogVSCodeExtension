@@ -608,6 +608,144 @@ public class LspHandlerEndToEndTests
         Assert.Contains("bit width: 4", hover!.Contents.Value);
     }
 
+    /// <summary>
+    /// <c>HoverHtml</c> switches the label between a fenced block and inline
+    /// HTML carrying the parser's palette.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The fence lets a TextMate grammar re-derive colours from the TEXT, which
+    /// only works where the text identifies the colour. A port name does not:
+    /// the same word is a net, a register or a variable, so the grammar guesses.
+    /// The HTML form carries the index the parser recorded, so every run is
+    /// exact.
+    /// </para>
+    /// <para>
+    /// Both forms are kept because inline colours need the host to mark the
+    /// markdown trusted; the fenced form needs no trust.
+    /// </para>
+    /// </remarks>
+    [Theory]
+    [InlineData(false, "```systemverilog-hover")]
+    [InlineData(true, "<div style=")]
+    public void Hover_FormFollowsHoverHtmlOption(bool hoverHtml, string expected)
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core)
+        {
+            Options = new LspServerOptions { HoverHtml = hoverHtml },
+        };
+        string text =
+            "module MOD(input logic [7:0] AAA);\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  logic [7:0] x;\n"
+            + "  MOD u_mod(.AAA(x));\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///form.sv", text }
+        });
+
+        int index = text.IndexOf(".AAA", StringComparison.Ordinal) + 2;
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///form.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        Assert.Contains(expected, hover!.Contents.Value);
+        // The port name must be present in both forms.
+        Assert.Contains("AAA", hover.Contents.Value);
+    }
+
+    /// <summary>
+    /// The inline HTML form must colour the port name with the palette colour
+    /// the parser recorded, which the fenced form cannot express.
+    /// </summary>
+    [Fact]
+    public void Hover_HtmlForm_ColoursThePortNameFromThePalette()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core)
+        {
+            Options = new LspServerOptions { HoverHtml = true },
+        };
+        string text =
+            "module MOD(input logic [7:0] AAA);\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  logic [7:0] x;\n"
+            + "  MOD u_mod(.AAA(x));\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///html.sv", text }
+        });
+
+        int index = text.IndexOf(".AAA", StringComparison.Ordinal) + 2;
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///html.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        string value = hover!.Contents.Value;
+        // Keyword for the direction, Net for the port name - straight from
+        // VerilogColorPalette, not re-derived from the text.
+        Assert.Contains("color:#569CD6", value);
+        Assert.Contains("color:#FFC8C8", value);
+        Assert.Contains(">AAA<", value);
+    }
+
+    /// <summary>
+    /// The inline HTML form must HTML-encode every text run.
+    /// </summary>
+    /// <remarks>
+    /// A hover label contains file content (signal names, comments). Inline
+    /// colours need the host to mark the markdown trusted, so a raw <c>&lt;</c>
+    /// would let a crafted source file inject markup. The <c>style</c> value is
+    /// palette-derived and never user text.
+    /// </remarks>
+    [Fact]
+    public void Hover_HtmlForm_EncodesFileContent()
+    {
+        SystemVerilogCore.Documents.VerilogLabel label = new();
+        label.AppendText("input ", SystemVerilogCore.Documents.VerilogColorType.Keyword);
+        label.AppendText("<img src=x onerror=alert(1)>",
+            SystemVerilogCore.Documents.VerilogColorType.Net);
+        label.AppendText(" & \"q\" 's'",
+            SystemVerilogCore.Documents.VerilogColorType.Comment);
+
+        string? html = SystemVerilogCore.Documents.VerilogLabelHtml.ToHtml(label);
+
+        Assert.NotNull(html);
+        // No raw markup survives: the tag is text inside its span.
+        Assert.DoesNotContain("<img", html);
+        Assert.Contains("&lt;img src=x onerror=alert(1)&gt;", html);
+        Assert.Contains("&amp;", html);
+        Assert.Contains("&quot;", html);
+        Assert.Contains("&#39;", html);
+        // The colours still wrap it, so nothing was dropped.
+        Assert.Contains("color:#FFC8C8", html);
+    }
+
+    /// <summary>
+    /// <c>isTrusted</c> is only justified for the HTML form: a fenced block must
+    /// stay untrusted.
+    /// </summary>
+    [Fact]
+    public void HoverHtml_IsDetectedFromTheMarkupOnly()
+    {
+        Assert.True(SystemVerilogCore.Documents.VerilogLabelHtml.ContainsMarkup(
+            "<div style=\"white-space:pre;\">x</div>"));
+        Assert.False(SystemVerilogCore.Documents.VerilogLabelHtml.ContainsMarkup(
+            "```systemverilog-hover\ninput AAA\n```"));
+        Assert.False(SystemVerilogCore.Documents.VerilogLabelHtml.ContainsMarkup(null));
+    }
+
     [Fact]
     public void Hover_OffSymbol_ReturnsNull()
     {

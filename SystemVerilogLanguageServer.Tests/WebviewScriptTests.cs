@@ -404,6 +404,48 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// Inline-coloured hovers must be marked trusted, and a fenced block must
+    /// not be.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// VS Code's markdown sanitizer strips <c>style</c>, so the inline colours
+    /// only appear when the markdown is trusted. Trust is a wider surface than a
+    /// fence - a hover label carries file content - so it must be applied to the
+    /// HTML form only, never to the plain fence.
+    /// </para>
+    /// <para>
+    /// The decision is keyed on the MARKUP the server sent, not on the setting:
+    /// the server chooses the form, and a client that trusted on the setting
+    /// alone would trust a fence whenever the server had not switched yet.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Hover_MarksOnlyTheHtmlFormAsTrusted()
+    {
+        string text = StripComments(ReadScript("extension.js"));
+
+        int helper = text.IndexOf("function isHtmlHover", StringComparison.Ordinal);
+        Assert.True(helper >= 0, "the markup detector must exist");
+
+        int hover = text.IndexOf("function provideHover", StringComparison.Ordinal);
+        Assert.True(hover >= 0, "the hover provider must exist");
+        int end = text.IndexOf("function provideDefinition", hover, StringComparison.Ordinal);
+        Assert.True(end > hover, "could not bound the hover provider");
+        string body = text.Substring(hover, end - hover);
+
+        // The detector must gate both trust flags, not just supportHtml.
+        Assert.Contains("isHtmlHover", body);
+        Assert.Contains("supportHtml", body);
+        Assert.Contains("isTrusted", body);
+
+        int guard = body.IndexOf("if (isHtmlHover", StringComparison.Ordinal);
+        Assert.True(guard >= 0, "trust must be conditional on the markup");
+        int trusted = body.IndexOf("isTrusted", StringComparison.Ordinal);
+        Assert.True(trusted > guard, "isTrusted must sit inside the markup check");
+    }
+
+    /// <summary>
     /// A button inside a clickable row must stop propagation, otherwise one
     /// click sends two events (accept and select) and the later answer can
     /// repaint from stale state.
