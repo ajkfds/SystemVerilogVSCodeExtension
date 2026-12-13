@@ -19,7 +19,16 @@ begin
 	end
 end
 
+wire	aa = test_func( 8'h00, 1'b0 );
 
+
+function test_func;
+input [7:0]	data_input;
+input		test;
+begin
+
+end
+endfunction
 
 
 
