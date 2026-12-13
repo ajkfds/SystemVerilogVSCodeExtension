@@ -454,10 +454,32 @@ public class WebviewScriptTests
         Assert.True(end > listener, "could not bound the caret-move listener");
         string body = text.Substring(listener, end - listener);
 
-        Assert.Contains("editor.action.showHover", body);
-        Assert.Contains("hasDiagnosticAt", body);
+        // The listener delegates to the debounced scheduler instead of calling
+        // showHover directly: an immediate request per move made the popup
+        // blink, because VS Code closes the widget when the selection changes.
+        Assert.Contains("scheduleDiagnosticHover", body);
         // Only a collapsed caret, like the signature-help request.
         Assert.Contains("isEmpty", body);
+
+        // The scheduler owns the delay, the command and the re-checks.
+        int scheduler = text.IndexOf("function scheduleDiagnosticHover", StringComparison.Ordinal);
+        Assert.True(scheduler >= 0, "the debounced scheduler must exist");
+        int schedulerEnd = text.IndexOf("function ", scheduler + 10, StringComparison.Ordinal);
+        Assert.True(schedulerEnd > scheduler, "could not bound the scheduler");
+        string schedulerBody = text.Substring(scheduler, schedulerEnd - scheduler);
+        Assert.Contains("editor.action.showHover", schedulerBody);
+        Assert.Contains("hasDiagnosticAt", schedulerBody);
+        Assert.Contains("DIAGNOSTIC_HOVER_DELAY_MS", schedulerBody);
+        Assert.Contains("cancelDiagnosticHover", schedulerBody);
+        // Re-checked when the timer fires: the user may have moved on.
+        Assert.Contains("activeTextEditor", schedulerBody);
+
+        // A pending request must be dropped while typing, or the popup would
+        // appear over the text being edited.
+        int change = text.IndexOf("onDidChangeTextDocument", StringComparison.Ordinal);
+        Assert.True(change >= 0, "the didChange listener must exist");
+        string changeBody = text.Substring(change, text.IndexOf("});", change, StringComparison.Ordinal) - change);
+        Assert.Contains("cancelDiagnosticHover", changeBody);
 
         // The check reads the diagnostics the server published, so the pane /
         // editor marks and the popup cannot disagree.

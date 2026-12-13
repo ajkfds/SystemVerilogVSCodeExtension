@@ -4,9 +4,10 @@
   字下げを caret の行から取っていた（caret は port 行＝1 段深い）ため、
   accept のたびに 1 段ずつ深くなっていた。インスタンスの先頭行から取るように
   して冪等にした。あわせて **caret を診断の上に置いた時も hover popup を出す**
-  （`editor.action.showHover`）。テスト **462 件合格**、`dotnet build` 0 エラー。
-  詳細は下の「autoConnect の字下げはインスタンスから取る」と
-  「caret 移動でも hover を出す」。
+  （`editor.action.showHover` を **350ms の debounce** 付きで。即時に呼ぶと
+  移動のたびに閉じて開き直してチカチカする）。テスト **462 件合格**、
+  `dotnet build` 0 エラー。詳細は下の
+  「autoConnect の字下げはインスタンスから取る」と「caret 移動でも hover を出す」。
 - 直前: **autoFormat の named port / parameter override を 1 タブ字下げした**。
   `ModuleInstantiation.CreateString(indent)` が `indent` だけを使っていたため、
   Insert Module Instance（`indent + "\t"`）と食い違っていた。
@@ -530,20 +531,37 @@
   足りないのは**クライアントが要求を出していない**こと。
   VS Code は hover provider を**マウスオーバーでしか呼ばない**。
 - **修正（クライアント）**: 既存の caret 移動 listener
-  (`onDidChangeTextEditorSelection`) に、**診断が caret を覆っている時**
-  `editor.action.showHover` を実行する分岐を足した。
-  - 診断は `getDiagnosticCollection()` が持つ**サーバ発行のもの**を見る
-    (`hasDiagnosticAt`)。「そこに説明すべきものがあるか」だけを判定し、
-    **何を出すかは server が決める**（hover を呼ぶだけ）。
-  - 範囲が 0 長の診断があるので `contains` だけでは足りない。
-    `start.isEqual` / `end.isEqual` も見る。
-  - VS Code のコマンドを使うので、popup の見た目・閉じ方は
-    マウスオーバーと同一。
-  - 無条件に出さない理由: caret 移動のたびに popup が出ると編集中に邪魔。
-    診断の上だけに限定する。
+  (`onDidChangeTextEditorSelection`) から、**診断が caret を覆っている時**
+  `editor.action.showHover` を実行する。VS Code のコマンドなので
+  popup の見た目・閉じ方はマウスオーバーと同一で、中身は server が出す。
+- **【重要】即時呼び出しではダメ（チカチカする）**。VS Code は
+  **cursor selection が変わるたびに hover widget を閉じる**ので、
+  caret 移動ごとに `showHover` を呼ぶと **「閉じる→開く」が毎回**起きる。
+  矢印キーを押すたびに popup が明滅する。
+- **対策: debounce（`scheduleDiagnosticHover`）**。caret が
+  **`DIAGNOSTIC_HOVER_DELAY_MS` = 350ms 止まった時だけ** 1 回要求する。
+  - 連続移動は**最後の 1 回**に集約されるので、popup は 1 回だけ出て残る。
+  - **タイマー発火時に全部再検証**する（`activeTextEditor` / URI /
+    `selection.isEmpty` / `hasDiagnosticAt`）。待っている間に caret が
+    動いた・編集した・エディタを切り替えた場合に古い位置へ出さないため。
+  - **`onDidChangeTextDocument` でキャンセル**する。入力中に popup が
+    テキストの上へ出るのを防ぐ。
+- 診断は `getDiagnosticCollection()` が持つ**サーバ発行のもの**を見る
+  (`hasDiagnosticAt`)。「そこに説明すべきものがあるか」だけを判定し、
+  **何を出すかは server が決める**（hover を呼ぶだけ）。
+  範囲が 0 長の診断があるので `contains` だけでは足りず、
+  `start.isEqual` / `end.isEqual` も見る。
+- **検討したが採らなかった案**:
+  - 「診断の上にいる間は再要求しない」: popup が閉じた後（Esc / フォーカス
+    移動）に戻ってきた時も出なくなる。
+  - 独自 webview で popup を描く: マウスオーバーと見た目・位置・
+    閉じ方が二重実装になる（設計方針に反する）。
+  - 遅延なし + 「位置が変わった時だけ」要求: VS Code が閉じる挙動自体は
+    変わらないので、同じ診断内を動くだけで明滅する。
 - テスト: `WebviewScriptTests.Hover_IsRequestedWhenTheCaretMovesOntoADiagnostic`
-  （`editor.action.showHover` / `hasDiagnosticAt` / `isEmpty` /
-  `range.contains` の存在を固定）。
+  （listener が `scheduleDiagnosticHover` を呼ぶこと、scheduler が
+  `showHover` / `DIAGNOSTIC_HOVER_DELAY_MS` / `activeTextEditor` を持つこと、
+  `onDidChangeTextDocument` が `cancelDiagnosticHover` を呼ぶこと）。
 
 ### インスタンスの整形は 1 タブ深く (確定)
 
