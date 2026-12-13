@@ -392,6 +392,53 @@ public class SnippetTests : IDisposable
         Assert.True(
             snippets[0].GetProperty("start").GetInt32() > 0,
             "the replacement must start at the instantiation, not at the document start");
+
+        // The port connections sit ONE tab deeper than the statement, which is
+        // at two spaces here: "  leaf u_leaf (" then "  \t.a".
+        Assert.Contains("\n  \t.a\t", snippetText);
+        Assert.Contains("\n  \t.b\t", snippetText);
+        // ...and the closing line is back at the statement's indent.
+        Assert.EndsWith("\n  );", snippetText);
+    }
+
+    /// <summary>
+    /// autoFormat indents the parameter override list by one tab too, and puts
+    /// the closing <c>)</c> back at the statement's indent.
+    /// </summary>
+    /// <remarks>
+    /// The statement sits at two spaces, so the list members are
+    /// <c>"  \t.P_WIDTH"</c> and the <c>)</c> that closes <c>#(</c> is at
+    /// <c>"  )"</c>. Before this, the members were written at the statement's
+    /// own indent, so they read as sibling statements and the closing
+    /// parenthesis was at column 0.
+    /// </remarks>
+    [Fact]
+    public void Snippet_AutoFormat_IndentsTheParameterOverrides()
+    {
+        LspHandler handler = CreateInitializedHandler();
+        const string text =
+            "module leaf #(parameter P_WIDTH = 8) (input [P_WIDTH-1:0] a);\n" +
+            "endmodule\n" +
+            "module top();\n" +
+            "  leaf #(.P_WIDTH(4)) u_leaf (.a(sig));\n" +
+            "endmodule\n";
+        string uri = WriteFile("params.sv", text);
+        DidOpen(handler, uri, text);
+
+        JsonElement result = Request(handler, "rtl/snippet", new
+        {
+            textDocument = new { uri },
+            position = new { line = 3, character = 10 },
+            kind = "autoFormat",
+        });
+
+        string snippetText = result.GetProperty("snippets")[0].GetProperty("snippetText").GetString() ?? "";
+        // the parameter row is one tab deeper than the statement
+        Assert.Contains("\n  \t.P_WIDTH\t", snippetText);
+        // the ")" that closes "#(" is at the statement's indent, and so is the
+        // final ");"
+        Assert.Contains("\n  ) u_leaf", snippetText);
+        Assert.EndsWith("\n  );", snippetText);
     }
 
     /// <summary>

@@ -10,9 +10,6 @@ reg clk	= 1'b0;
 
 
 
-
-
-
 MODULE1 // @project MainImplementation
 MODULE1 (
 .DATA_I	(  ),
@@ -24,8 +21,9 @@ MODULE1 (
 
 MODULE1 // @project MainImplementation
 MODULE2 (
- .CLK_I	(  ),
- .RST_X_I	(  )
+.DATA_I	(  ),
+.CLK_I	(  ),
+.RST_X_I	(  )
 );
 
 

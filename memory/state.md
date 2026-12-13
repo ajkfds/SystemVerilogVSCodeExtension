@@ -1,9 +1,15 @@
 # 現在の状態
 
-- 最終更新: **Messages の行から診断コードを外し、折り返しをやめて横スクロールにした**。
+- 最終更新: **autoFormat の named port / parameter override を 1 タブ字下げした**。
+  `ModuleInstantiation.CreateString(indent)` が `indent` だけを使っていたため、
+  Insert Module Instance（`indent + "\t"`）と食い違っていた。
+  `ProgramInstantiation` / `InterfaceInstance` も同じ形に揃えた。
+  テスト **460 件合格**、`dotnet build` 0 エラー。詳細は下の
+  「インスタンスの整形は 1 タブ深く (確定)」。
+- 直前: **Messages の行から診断コードを外し、折り返しをやめて横スクロールにした**。
   あわせて hover の `type:` / `bit width:` 行を削除（ラベルと重複していた）。
-  テスト **459 件合格**、`dotnet build` 0 エラー。詳細は下の
-  「Messages は 1 カラム・折り返さない」と「MouseOver popup は hint content から作る」。
+  詳細は下の「Messages は 1 カラム・折り返さない」と
+  「MouseOver popup は hint content から作る」。
 - 直前: **hover を inline HTML 一本にした（fence / TextMate grammar を廃止）**。
   サーバ・クライアント・`package.json`・生成スクリプト・README まで一掃。
   詳細は下の「hover は inline HTML 一本 (完了)」と `memory/history/archive-02.md`。
@@ -482,6 +488,37 @@
 - 実装済み: `portConnectionCreate` (Fill Port Connections) /
   `connectionCheck` (Connection Check)。拡張のコマンドは
   `systemverilogLsp.snippet.portConnectionsForm` / `...connectionCheckForm`。
+
+### インスタンスの整形は 1 タブ深く (確定)
+
+- **インスタンスの `(` `)` の中身は、文の字下げ + 1 タブ**。文は caret の行の
+  字下げに書くので、中身を同じ深さに置くと**兄弟文**に見えてしまう
+  (下は字下げ 2 スペース、`[TAB]` はタブ 1 個):
+  ```
+  [2sp]leaf #(
+  [2sp][TAB].P_WIDTH[TAB]( 4 )       <- 文の字下げ + 1 タブ
+  [2sp]) u_leaf (                    <- ")" は文の字下げ
+  [2sp][TAB].a[TAB]( sig ),
+  [2sp][TAB].b[TAB]( out )
+  [2sp]);
+  ```
+- **2 つの生成経路が食い違っていた**:
+  - `SnippetBuilder.BuildInstantiationTemplate` (Insert Module Instance /
+    Fill Port Connections) は最初から `indent + "\t"` を書いていた。
+  - `ModuleInstantiation.CreateString(indent)` (**autoFormat** /
+    `textDocument/formatting` / autoConnect の apply) は `indent` だけで、
+    `)` は**列 0** に置いていた。結果、autoFormat すると
+    **Insert Module Instance が正しく字下げしたものを平坦化**していた。
+- 修正: `memberIndent = indent + "\t"` を導入し、parameter override /
+  port connection / port group コメントをそれで書く。`#(` を閉じる `)` と
+  最後の `);` は **`indent`** に戻す。
+- **`ProgramInstantiation` / `InterfaceInstance` も同じ形に揃えた**。3 つは
+  同じツール群から呼ばれるので、片方だけ直すと対象を変えた瞬間に崩れる。
+- テスト: `Snippet_AutoFormat_ReformatsTheInstantiationAtTheCaret` (port 行と
+  末尾 `);` の深さ) と `Snippet_AutoFormat_IndentsTheParameterOverrides`
+  (parameter 行と `#(` を閉じる `)` の深さ)。
+- **注意**: タブは**字下げの単位**として使い、列揃えには使わない
+  (`. port` と `(` の間のタブは既存の出力で、そのまま)。
 
 ### ツールの置き場所 (確定)
 
