@@ -1,6 +1,10 @@
 # 現在の状態
 
-- 最終更新: **hover を inline HTML 一本にした（fence / TextMate grammar を廃止）**。
+- 最終更新: **改行コードは LF に統一する規約を `.agents/overview.md` に追加**。
+  前回 `replace_in_file` が失敗した原因は CRLF / LF 混在だった（下の
+  「hover は inline HTML 一本」の注意書きを更新済み）。`core.autocrlf=false`
+  なので書いた改行がそのままコミットされる。確認は `git ls-files --eol <path>`。
+- 直前: **hover を inline HTML 一本にした（fence / TextMate grammar を廃止）**。
   実装とビルドは完了、**テスト 4 件の期待値更新が残っている**。
   詳細は下の「hover は inline HTML 一本 (作業中…)」。
 - 直前: **hover の inline HTML で色が出るようになった（実機確認）**。
@@ -174,9 +178,13 @@
   3. `package.json` の `hoverHtml` 設定・`grammars` / `languages` の
      `systemverilog-hover` エントリ・`generate-hover-grammar` スクリプトを削除。
   4. `RtlEditorVscodeExtension/README.md` の「Hover colours」節を書き直す。
-- **注意**: `replace_in_file` が**クォートを含む複数行ブロックで失敗**する
-  現象が頻発した。1 行ずつなら成功する。まとめて直すなら `write_to_file` で
-  ファイル全体を書き直す方が確実。
+- **注意**: `replace_in_file` が**複数行ブロックで失敗**する現象が頻発したが、
+  原因は**ファイル内の CRLF / LF 混在**だった（ツールの不具合ではない）。
+  改行は LF に統一する（`.agents/overview.md` の「改行コード規約」）。
+  1 行ずつなら通るのは、混在していても当該行が LF 側だったため。
+  それでも通らない時は `write_to_file` でファイル全体を書き直す。
+- 改行の確認は `git ls-files --eol <path>`（`w/lf` であること）。
+  このリポジトリは `core.autocrlf=false` なので、書いた改行がそのまま残る。
 
 ### hover の色: inline HTML は `color` のみ・`supportHtml` はプロパティ (確定)
 

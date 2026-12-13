@@ -145,6 +145,18 @@ git add SystemVerilogCore && git commit -m "..."
 ❌ `git add <submodule>/<path>` — メインディレクトリからサブモジュール内のファイルへは届かない
 ❌ `git -C SystemVerilogCore add SystemVerilogCore/Documents/Foo.cs` — パスが二重になる
 
+## 改行コード規約 (確定)
+
+- **新規に作成 / 変更するファイルの改行は LF に統一する**（CRLF を混ぜない）。
+- 理由: CRLF と LF が混在すると、`replace_in_file` の SEARCH ブロックが
+  **一致せずに失敗する**（過去に多発した）。ツール側の不具合ではなく、
+  ファイル内で改行が揃っていないことが原因。
+- このリポジトリは `core.autocrlf=false` で、`.gitattributes` も置いていない。
+  つまり**書いた改行がそのままコミットされる**。Windows のエディタ / ツールで
+  保存しても CRLF にしないこと（LF を明示する）。
+- 既存ファイルを全面書き換えする時も LF のまま維持する。CRLF を検出したら
+  そのファイルの修正と一緒に LF へ揃えてよい（混在のまま放置しない）。
+
 ## build方法
 
 ワーニングが大量にあるので、build時にはerrorのみ参照してください。
