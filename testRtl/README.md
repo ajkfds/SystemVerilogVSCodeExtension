@@ -117,7 +117,26 @@ Apply / accept several times in a row. The `.port` lines must keep exactly one
 tab of indent and the closing `);` must stay at the statement's indent. Before
 the fix each apply added one level.
 
-### 9. Port-group comment indent matches between snippet and autoFormat
+### 9. Minimal file open keeps one editor at a time
+
+Turn on `systemverilogLsp.minimalFileOpen`, then click several **different**
+RTL Hierarchy nodes one after another. Each click must replace the previous
+editor: one SystemVerilog tab, not a growing row of tabs.
+
+Then check the three exceptions:
+
+- **Unsaved changes.** Type into a file without saving, then click a node for a
+  different file. The edited tab must stay open (a dirty file is never closed).
+- **Unrelated files.** A `README.md` or a settings tab must survive the sweep -
+  only `.sv` / `.v` editors are closed.
+- **The server keeps the file.** Click back to a file you visited earlier. It
+  must come back with its colours and its hierarchy children immediately, and
+  the Messages pane must still list its diagnostics: the language server was
+  never told the file closed.
+
+Turn the setting off: tabs pile up again (the old behaviour), without a reload.
+
+### 10. Port-group comment indent matches between snippet and autoFormat
 
 Insert a module instance whose module has a `// @portgroup: <name>` comment
 (`testRtl/MainImplementation/MODULE1E1.sv` does), then run **autoFormat** on the

@@ -1,6 +1,12 @@
 # 現在の状態
 
-- 最終更新: **portgroup コメントの字下げを 2 経路で揃えた**。補完
+- 最終更新: **最小ファイル open モードを追加**（`systemverilogLsp.minimalFileOpen`、
+  既定 OFF）。RTL Hierarchy で別ファイルを開くと**前のエディタを閉じる**ので
+  tab が溜まらない。閉じるのは **VS Code 側だけ**で、`didClose` を送らないため
+  **LSP のキャッシュ・診断・階層の子は維持**される。未保存のファイルは閉じない。
+  テスト **468 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「最小ファイル open モード (確定)」。
+- 直前: **portgroup コメントの字下げを 2 経路で揃えた**。補完
   （`SnippetBuilder`）は `indent`、autoFormat（`CreateString`）は `memberIndent`
   を使っており、autoFormat だけ 1 タブ深かった。**3 つの `CreateString` を
   `indent` に揃えた**（コメントは接続リスト全体に掛かるので `);` と同じ深さ）。
@@ -634,6 +640,38 @@
   - `TheArgumentHint_IsRequestedOnCaretMove`（旧 `SignatureHelp_IsReRequestedOnCaretMove`）。
   - `Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal` は
     **最初の段落**だけを見るよう変更（2 段落目が引数 hint になったため）。
+
+### 最小ファイル open モード (確定)
+
+- **設定**: `systemverilogLsp.minimalFileOpen`（boolean、**既定 false**）。
+  `extension.js` の `isMinimalFileOpen()` が**使うたびに読む**（activation で
+  キャッシュしない）ので、設定変更が reload 無しで効く。
+- **症状**: RTL Hierarchy のノードをクリックするたびに tab が増え続ける。
+- **動作**: `hierarchy.js` の `openAt` が、新しい document を開いた**後**・
+  `showTextDocument` の**前**に `closeOtherEditors` を呼ぶ。
+  順序に意味がある: 先に開けば**読み込み失敗時に古い tab を壊さない**、
+  `showTextDocument` の前に閉じれば**2 つ並んでちらつかない**。
+- **閉じるのは VS Code のエディタだけ／LSP のキャッシュは維持 (核心)**。
+  editor を全部閉じると **document も閉じ**、`onDidCloseTextDocument` が
+  `textDocument/didClose` を送って server が parse 結果・診断・階層の子を捨てる。
+  そこで **`extension.js` の didClose handler が、このモードでは `didClose` を
+  送らない**（`openedDocs` のキーも残す）。server はファイルを持ったままなので、
+  戻った時に再 parse 不要。
+- **例外 3 つ**:
+  - **未保存 (`doc.isDirty`) は閉じない**。ユーザーの編集を捨てない。
+    判定は **document 単位**（同じファイルが 2 グループに居ても、
+    「そのファイルに未保存の編集があるか」だけを見る）。
+  - **`.sv` / `.v` だけ**を対象にする。README や設定の tab は残す
+    （溜まるのは Hierarchy が開いたものだけ）。
+  - **preview tab は対象外**。VS Code 自身が 1 枚を使い回すので、
+    こちらが閉じると機構と喧嘩する。
+- **`minimalOpenProbe` は注入**。`registerHierarchy(..., minimalFileOpen)` で
+  `extension.js` から渡す。設定を 2 箇所で読むと片方だけ直る事故になるため。
+- テスト: `WebviewScriptTests.MinimalFileOpen_IsASettingThatBothHalvesRead`
+  - 設定が boolean で既定 false
+  - `isMinimalFileOpen()` が存在し `didClose` より**前**に判定される
+  - `closeOtherEditors` が `tabGroups.close` / `isDirty` / `systemverilog` を持つ
+  - `openAt` が `minimalOpenProbe()` と `closeOtherEditors` を呼ぶ
 
 ### portgroup コメントは文の字下げ (確定)
 

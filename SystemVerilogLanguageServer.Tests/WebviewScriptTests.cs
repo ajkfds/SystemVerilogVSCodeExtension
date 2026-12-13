@@ -240,6 +240,80 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// The minimal file-open mode is a setting, and both halves read it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Reported: every RTL Hierarchy click opened a new tab, so tabs piled up.
+    /// The mode closes the previous editor instead - but closing an editor also
+    /// closes its DOCUMENT, which would send <c>textDocument/didClose</c> and
+    /// make the server drop the parse result, the diagnostics and the hierarchy
+    /// children for a file that is still part of the design.
+    /// </para>
+    /// <para>
+    /// So the two halves must agree: the hierarchy closes the editor, and the
+    /// didClose handler suppresses the notification. Pinning only one of them
+    /// would let the other silently undo it.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void MinimalFileOpen_IsASettingThatBothHalvesRead()
+    {
+        // 1. The setting exists, is a boolean and is off by default: turning a
+        //    tab-closing behaviour on by default would surprise existing users.
+        string package = ReadScript("package.json");
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(package);
+        System.Text.Json.JsonElement property = doc.RootElement
+            .GetProperty("contributes")
+            .GetProperty("configuration")
+            .GetProperty("properties")
+            .GetProperty("systemverilogLsp.minimalFileOpen");
+        Assert.Equal("boolean", property.GetProperty("type").GetString());
+        Assert.False(property.GetProperty("default").GetBoolean());
+
+        // 2. extension.js owns the definition (the didClose handler needs it)
+        //    and suppresses didClose in this mode.
+        string extension = StripComments(ReadScript("extension.js"));
+        int probe = extension.IndexOf("function isMinimalFileOpen", StringComparison.Ordinal);
+        Assert.True(probe >= 0, "isMinimalFileOpen must exist");
+        string probeBody = extension.Substring(
+            probe, extension.IndexOf("function ", probe + 10, StringComparison.Ordinal) - probe);
+        Assert.Contains("minimalFileOpen", probeBody);
+        Assert.Contains("getConfiguration", probeBody);
+
+        int close = extension.IndexOf("onDidCloseTextDocument", StringComparison.Ordinal);
+        Assert.True(close >= 0, "the didClose handler must exist");
+        string closeBody = extension.Substring(
+            close, extension.IndexOf("});", close, StringComparison.Ordinal) - close);
+        Assert.Contains("isMinimalFileOpen()", closeBody);
+        // The suppression must come BEFORE the didClose notification, or the
+        // server would already have been told.
+        int suppress = closeBody.IndexOf("isMinimalFileOpen()", StringComparison.Ordinal);
+        int send = closeBody.IndexOf("textDocument/didClose", StringComparison.Ordinal);
+        Assert.True(send > suppress,
+            "the minimal-open guard must run before textDocument/didClose is sent");
+
+        // 3. hierarchy.js closes the OTHER editors, and only the clean ones.
+        string hierarchy = StripComments(ReadScript("hierarchy.js"));
+        int closer = hierarchy.IndexOf("async function closeOtherEditors", StringComparison.Ordinal);
+        Assert.True(closer >= 0, "closeOtherEditors must exist");
+        string closerBody = hierarchy.Substring(
+            closer, hierarchy.IndexOf("async function openAt", closer, StringComparison.Ordinal) - closer);
+        Assert.Contains("tabGroups.close", closerBody);
+        // An unsaved file must survive the sweep.
+        Assert.Contains("isDirty", closerBody);
+        // The sweep is limited to the documents this extension serves.
+        Assert.Contains("systemverilog", closerBody);
+
+        // ...and openAt consults the injected probe before showing the editor.
+        int open = hierarchy.IndexOf("async function openAt", StringComparison.Ordinal);
+        Assert.True(open >= 0, "openAt must exist");
+        string openBody = hierarchy.Substring(open, hierarchy.Length - open);
+        Assert.Contains("minimalOpenProbe()", openBody);
+        Assert.Contains("closeOtherEditors", openBody);
+    }
+
+    /// <summary>
     /// Notifications must go through <c>send</c>: <c>RawLspClient</c> has no
     /// <c>notify</c>, and calling it threw a TypeError that surfaced as
     /// "opening the form failed" (the session was created before the throw).
