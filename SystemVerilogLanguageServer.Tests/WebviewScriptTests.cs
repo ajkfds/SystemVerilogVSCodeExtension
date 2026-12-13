@@ -381,56 +381,61 @@ public class WebviewScriptTests
     /// </para>
     /// </summary>
     /// <summary>
-    /// Signature help must be re-requested when the caret moves into parentheses
-    /// that are already written.
+    /// The argument hint must be asked for when the caret moves into
+    /// parentheses that are already written.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// VS Code only asks for signature help when a TRIGGER CHARACTER is typed, so
-    /// the provider registration alone covers "just typed <c>(</c>". Moving the
-    /// caret into an existing <c>( )</c> produced no request at all - the server
-    /// was never asked, even though it answers correctly at every position
-    /// inside the parentheses (pinned by
+    /// VS Code only asks for the argument hint when a TRIGGER CHARACTER is
+    /// typed, so "just typed <c>(</c>" was covered and moving the caret into an
+    /// existing <c>( )</c> was not - the server was never asked, even though it
+    /// answers correctly at every position inside the parentheses (pinned by
     /// <c>SignatureHelp_CaretInsideExistingParentheses_ShowsTheHint</c>).
     /// </para>
     /// <para>
-    /// The extension therefore listens for caret moves and runs VS Code's own
-    /// <c>editor.action.triggerParameterHints</c>, so the popup's behaviour
-    /// stays VS Code's rather than being reimplemented here.
+    /// The hint is part of the HOVER now (the standard signature help popup is
+    /// plain text and cannot be coloured), so a caret move asks for the hover
+    /// and <c>wantsHoverAt</c> counts the argument list as a reason to ask. The
+    /// popup's behaviour stays VS Code's - the extension runs its own
+    /// <c>editor.action.showHover</c> rather than drawing anything itself.
     /// </para>
     /// </remarks>
     [Fact]
-    public void SignatureHelp_IsReRequestedOnCaretMove()
+    public void TheArgumentHint_IsRequestedOnCaretMove()
     {
         string text = StripComments(ReadScript("extension.js"));
 
         int listener = text.IndexOf("onDidChangeTextEditorSelection", StringComparison.Ordinal);
         Assert.True(listener >= 0, "a caret-move listener must exist");
 
-        // The listener must ask VS Code for the hints; without this the caret
-        // move does nothing and the reported symptom returns. The command lives
-        // in `requestParameterHints` so the hover can be ordered AFTER it (the
-        // two popups share one area), so the listener is pinned on the call.
         int end = text.IndexOf("registerInlayHintsProvider", listener, StringComparison.Ordinal);
         Assert.True(end > listener, "could not bound the caret-move listener");
         string body = text.Substring(listener, end - listener);
-        Assert.Contains("requestParameterHints", body);
 
-        // ...and that helper is what runs VS Code's own command.
-        int helperCall = text.IndexOf("function requestParameterHints", StringComparison.Ordinal);
-        Assert.True(helperCall >= 0, "the signature-help request helper must exist");
-        string helperCallBody = text.Substring(
-            helperCall, text.IndexOf("function ", helperCall + 10, StringComparison.Ordinal) - helperCall);
-        Assert.Contains("editor.action.triggerParameterHints", helperCallBody);
+        // The argument hint is part of the HOVER now (the standard signature
+        // help popup cannot be coloured), so a caret move must ask for the
+        // hover. The scheduler then asks `wantsHoverAt`, whose argument-list
+        // branch is what makes it ask while the caret sits inside parentheses.
+        Assert.Contains("scheduleDiagnosticHover", body);
+
+        // The standard signatureHelp provider must be GONE: two providers would
+        // mean two popups fighting over one screen area again, and the
+        // signatureHelp one would be monochrome.
+        Assert.DoesNotContain("registerSignatureHelpProvider", text);
+        Assert.DoesNotContain("triggerParameterHints", text);
 
         // It must only fire for a collapsed caret: a drag-selection would
         // otherwise pop the widget up on every mouse move.
         Assert.Contains("isEmpty", body);
 
-        // ...and only inside an argument list, so the check exists and is used.
-        Assert.Contains("isInsideArgumentList", body);
+        // ...and the argument-list check exists and is what the scheduler
+        // consults (it moved there with the merge into the hover).
         int helper = text.IndexOf("function isInsideArgumentList", StringComparison.Ordinal);
         Assert.True(helper >= 0, "the argument-list check must exist");
+        int wants = text.IndexOf("function wantsHoverAt", StringComparison.Ordinal);
+        Assert.True(wants >= 0, "the hover-at-position check must exist");
+        string wantsBody = text.Substring(wants, text.IndexOf("function ", wants + 10, StringComparison.Ordinal) - wants);
+        Assert.Contains("isInsideArgumentList", wantsBody);
     }
 
     /// <summary>
@@ -477,11 +482,19 @@ public class WebviewScriptTests
         Assert.True(schedulerEnd > scheduler, "could not bound the scheduler");
         string schedulerBody = text.Substring(scheduler, schedulerEnd - scheduler);
         Assert.Contains("editor.action.showHover", schedulerBody);
-        Assert.Contains("hasDiagnosticAt", schedulerBody);
+        Assert.Contains("wantsHoverAt", schedulerBody);
         Assert.Contains("DIAGNOSTIC_HOVER_DELAY_MS", schedulerBody);
         Assert.Contains("cancelDiagnosticHover", schedulerBody);
         // Re-checked when the timer fires: the user may have moved on.
         Assert.Contains("activeTextEditor", schedulerBody);
+
+        // `wantsHoverAt` is what decides to ask: a diagnostic, or an argument
+        // list (where the parser records the port hint that the hover shows).
+        int wants = text.IndexOf("function wantsHoverAt", StringComparison.Ordinal);
+        Assert.True(wants >= 0, "the hover-at-position check must exist");
+        string wantsBody = text.Substring(wants, text.IndexOf("function ", wants + 10, StringComparison.Ordinal) - wants);
+        Assert.Contains("hasDiagnosticAt", wantsBody);
+        Assert.Contains("isInsideArgumentList", wantsBody);
 
         // A pending request must be dropped while typing, or the popup would
         // appear over the text being edited.
@@ -500,55 +513,38 @@ public class WebviewScriptTests
     }
 
     /// <summary>
-    /// The hover popup must be requested AFTER the signature-help popup.
+    /// There must be exactly ONE popup: the argument hint is merged into the
+    /// hover, not served by a second (monochrome) provider.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Reported symptom: the port description appeared, then the error
-    /// description appeared, and the <b>error description vanished</b>. The two
-    /// popups share one area and the last request wins.
+    /// Reported symptom: moving the caret onto <c>aa</c> in
+    /// <c>.DATA_I ( aa )</c> showed the port hint first
+    /// (<c>input [7:0] DATA_I</c>) with <b>no colours</b>, then the error popup
+    /// replaced it. Two providers, two widgets, one screen area - and the
+    /// signature help one cannot be coloured, because the LSP's
+    /// <c>SignatureInformation.label</c> is plain text.
     /// </para>
     /// <para>
-    /// The signature help needs a server round-trip (a partial parse), so it
-    /// routinely resolved later than the 350ms debounce: the hover went up
-    /// first and the port description landed on top of it. The scheduler
-    /// therefore takes the pending signature-help promise and waits for it, so
-    /// the order is fixed regardless of which round-trip is slower.
+    /// The server therefore puts the same hint in the hover (whose inline HTML
+    /// keeps the palette runs) and the client stops registering the signature
+    /// help provider. This test pins that there is one popup, not two.
     /// </para>
     /// </remarks>
     [Fact]
-    public void Hover_IsOrderedAfterTheSignatureHelpPopup()
+    public void TheArgumentHintIsServedByTheHoverOnly()
     {
         string text = StripComments(ReadScript("extension.js"));
 
-        // The listener hands the pending signature-help request to the
-        // scheduler, which is what makes the ordering possible at all.
-        int listener = text.IndexOf("onDidChangeTextEditorSelection", StringComparison.Ordinal);
-        Assert.True(listener >= 0, "a caret-move listener must exist");
-        int end = text.IndexOf("registerInlayHintsProvider", listener, StringComparison.Ordinal);
-        Assert.True(end > listener, "could not bound the caret-move listener");
-        string body = text.Substring(listener, end - listener);
+        Assert.DoesNotContain("registerSignatureHelpProvider", text);
+        Assert.DoesNotContain("triggerParameterHints", text);
 
-        int hints = body.IndexOf("requestParameterHints()", StringComparison.Ordinal);
-        Assert.True(hints >= 0, "the listener must request the signature help");
-        int scheduled = body.IndexOf("scheduleDiagnosticHover(editor,", StringComparison.Ordinal);
-        Assert.True(scheduled > hints,
-            "the listener must pass the signature-help request to the hover scheduler");
-
-        // The scheduler waits for it before asking for the hover.
-        int scheduler = text.IndexOf("function scheduleDiagnosticHover", StringComparison.Ordinal);
-        Assert.True(scheduler >= 0, "the debounced scheduler must exist");
-        int schedulerEnd = text.IndexOf("function ", scheduler + 10, StringComparison.Ordinal);
-        Assert.True(schedulerEnd > scheduler, "could not bound the scheduler");
-        string schedulerBody = text.Substring(scheduler, schedulerEnd - scheduler);
-
-        Assert.Contains("after", schedulerBody);
-        Assert.Contains("ordered.then", schedulerBody);
-        // showHover must be INSIDE the ordered continuation, not before it.
-        int thenAt = schedulerBody.IndexOf("ordered.then", StringComparison.Ordinal);
-        int hoverAt = schedulerBody.IndexOf("editor.action.showHover", StringComparison.Ordinal);
-        Assert.True(hoverAt > thenAt,
-            "showHover must run after the signature-help request settled");
+        // The hover is still requested on a caret move, and the argument list
+        // is one of the reasons to request it.
+        int wants = text.IndexOf("function wantsHoverAt", StringComparison.Ordinal);
+        Assert.True(wants >= 0, "the hover-at-position check must exist");
+        string wantsBody = text.Substring(wants, text.IndexOf("function ", wants + 10, StringComparison.Ordinal) - wants);
+        Assert.Contains("isInsideArgumentList", wantsBody);
     }
 
     [Fact]

@@ -1,16 +1,21 @@
 # 現在の状態
 
-- 最終更新: **hover のエラー二重表示と、popup の奪い合いを解消**。
+- 最終更新: **popup を hover 一本に統合（引数 hint を色付きで hover に載せた）**。
+  port 説明（`input [7:0] DATA_I`）がモノクロだったのは、標準の
+  `textDocument/signatureHelp` の `SignatureInformation.label` が**プレーンテキスト**
+  だから（palette run を運べない）。同じデータを **hover**（inline HTML）に載せ、
+  クライアントの `registerSignatureHelpProvider` を削除した。**popup は 1 つ**になり、
+  奪い合いも無くなった。テスト **464 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「引数 hint は hover に統合 (確定)」。
+- 直前: **hover のエラー二重表示と、popup の奪い合いを解消**。
   1. **二重表示**: VS Code は publishDiagnostics を hover widget の中に
      自動で描く。そこへ hint のメッセージを足していたので 2 部出ていた
      （`(verilog/...)` は診断の `code`）。`HintContentReader.ToMarkdown` は
      **ラベルだけ**を返し、クライアントは `diag.code` を写さない。
   2. **popup が消える**: hover と signature help は**同じ領域で後に要求した方が勝つ**。
      signature help はサーバ往復で遅いので hover の上に被さっていた。
-     `scheduleDiagnosticHover(editor, after)` が**その promise を待ってから**
-     `showHover` するようにした。テスト **463 件合格**、`dotnet build` 0 エラー。
-     詳細は下の「MouseOver popup は hint content から作る」と
-     「hover は signature help の後に出す」。
+     テスト **463 件合格**、`dotnet build` 0 エラー。
+     詳細は下の「MouseOver popup は hint content から作る」。
 - 直前: **autoConnect を port 行から繰り返すと字下げが深くなるのを修正**。
   字下げを caret の行から取っていた（caret は port 行＝1 段深い）ため、
   accept のたびに 1 段ずつ深くなっていた。インスタンスの先頭行から取るように
@@ -573,6 +578,10 @@
   **何を出すかは server が決める**（hover を呼ぶだけ）。
   範囲が 0 長の診断があるので `contains` だけでは足りず、
   `start.isEqual` / `end.isEqual` も見る。
+- **要求条件は `wantsHoverAt`** = `hasDiagnosticAt` **または**
+  `isInsideArgumentList`。後者は**引数 hint が hover に移った**ため
+  （「引数 hint は hover に統合 (確定)」）。引数リスト内で caret を止めると
+  port 説明が出る。
 - **検討したが採らなかった案**:
   - 「診断の上にいる間は再要求しない」: popup が閉じた後（Esc / フォーカス
     移動）に戻ってきた時も出なくなる。
@@ -585,24 +594,40 @@
   `showHover` / `DIAGNOSTIC_HOVER_DELAY_MS` / `activeTextEditor` を持つこと、
   `onDidChangeTextDocument` が `cancelDiagnosticHover` を呼ぶこと）。
 
-#### hover は signature help の後に出す (確定)
+### 引数 hint は hover に統合 (確定)
 
-- **症状**: port 説明 popup が出た後、エラー説明 popup が出て、**エラー説明が消える**。
-- **原因は順序**。hover widget と signature help widget は**同じ領域を共有し、
-  後に要求した方が勝つ**。signature help は**サーバ往復**（部分 parse）を伴うので
-  350ms の debounce より遅く返ることが多く、hover が先に出てから
-  port 説明が上に被さって hover が消えていた。
-- **修正**: `requestParameterHints()` が promise を返し、listener がそれを
-  `scheduleDiagnosticHover(editor, hints)` に渡す。scheduler は
-  `ordered.then(...)` の中で `showHover` を呼ぶ。**どちらの往復が遅くても順序が固定**される。
-- **caret の再検証は `ordered.then` の内側**で行う（signature help の往復中に
-  caret が動く可能性があるため）。
-- テスト: `WebviewScriptTests.Hover_IsOrderedAfterTheSignatureHelpPopup`
-  （listener が `requestParameterHints()` を先に呼び `scheduleDiagnosticHover(editor,` に
-  渡すこと、scheduler の `showHover` が `ordered.then` より後にあること）。
-- `SignatureHelp_IsReRequestedOnCaretMove` はコマンド文字列が
-  `requestParameterHints` に移ったので、listener 側は**関数呼び出し**を、
-  ヘルパ側は**コマンド文字列**を固定する形に更新した。
+- **症状**: `aa` の位置（`.DATA_I ( aa )`）に caret を置くと、まず
+  `input [7:0] DATA_I` が**モノクロ**で出て、次にエラー説明がそれを消して出る。
+  全部を色付きの 1 つの popup にしたい。
+- **モノクロの原因**: `textDocument/signatureHelp` の
+  **`SignatureInformation.label` はプレーンテキスト**（LSP 仕様）。
+  parser は `VerilogLabel`（text run + palette index）で hint を持っているのに、
+  signature help に載せた時点で色が落ちていた。**規格上、色は付けられない**。
+- **修正: 同じデータを hover に載せる**。hover は inline HTML なので
+  palette index をそのまま `style` に埋められる。
+  - `SignatureHelpProvider.GetSignatureLabels(...)` を新設（`VerilogLabel` を返す）。
+    `GetSignatures` は**その射影**（text 化）にしたので 2 つは食い違わない。
+  - `InMemoryFile.GetSignatureLabels(index)` → `LspHandler.BuildSignatureHintBlock`
+    が `VerilogLabelHtml.ToHtml` で HTML 化し、hover 本文に `\n\n` 区切りで足す。
+  - **クライアントは `registerSignatureHelpProvider` を削除**。`provideSignatureHelp` /
+    `toSignatureHelp` / `requestParameterHints` も削除。**popup は 1 つ**になる。
+- **`wantsHoverAt` を新設**（`hasDiagnosticAt` **または** `isInsideArgumentList`）。
+  hover を要求するかの判定だけを行う安いテキスト判定で、**何を出すかは server が決める**
+  （何も無ければ null）。引数リストを条件に入れているのは、hint が hover に移った以上
+  「`(` `,` を打った時だけ」では caret 移動で出なくなるため。
+- **`signatureHelp` の server 実装は残した**（`HandleSignatureHelp` /
+  `GetSignatures` / `StandardLspFeatureTests` の 4 件）。LSP の標準機能として
+  正しい応答を返し続ける方が、ホストの都合で規格を削るより良い。
+  クライアントが要求しないので**実機では popup にならない**。
+- テスト:
+  - `Hover_CarriesTheArgumentHintInColour`（hover に `DATA_I` / `[7:0]` が入り、
+    `<span style="color:` を持つ）。**修正を外すと落ちることを確認済み**。
+  - `TheArgumentHintIsServedByTheHoverOnly`（`registerSignatureHelpProvider` と
+    `triggerParameterHints` が**無い**こと、`wantsHoverAt` が
+    `isInsideArgumentList` を見ること）。
+  - `TheArgumentHint_IsRequestedOnCaretMove`（旧 `SignatureHelp_IsReRequestedOnCaretMove`）。
+  - `Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal` は
+    **最初の段落**だけを見るよう変更（2 段落目が引数 hint になったため）。
 
 ### インスタンスの整形は 1 タブ深く (確定)
 

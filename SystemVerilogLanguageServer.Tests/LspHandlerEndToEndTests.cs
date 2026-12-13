@@ -402,6 +402,62 @@ public class LspHandlerEndToEndTests
     }
 
     /// <summary>
+    /// The argument hint ("input [7:0] DATA_I") must come back from the HOVER,
+    /// in colour, instead of from the monochrome signature help popup.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Reported symptom: moving the caret onto <c>aa</c> in
+    /// <c>.DATA_I ( aa )</c> first showed <c>input [7:0] DATA_I</c> with no
+    /// colours, then the error popup replaced it. The port hint was served by
+    /// <c>textDocument/signatureHelp</c>, whose
+    /// <c>SignatureInformation.label</c> is plain text - the LSP has no way to
+    /// carry the palette runs - so it could never be coloured.
+    /// </para>
+    /// <para>
+    /// The hint now travels with the hover, which is rendered from inline HTML
+    /// and keeps the colours, so one popup shows both.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Hover_CarriesTheArgumentHintInColour()
+    {
+        InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
+        LspHandler handler = new LspHandler(core);
+        string text =
+            "module MOD(input logic [7:0] DATA_I);\n"
+            + "endmodule\n"
+            + "module top;\n"
+            + "  logic [2:0] aa;\n"
+            + "  logic clk;\n"
+            + "  MOD u_mod(.DATA_I ( aa ), .CLK_I ( clk ));\n"
+            + "endmodule\n";
+        SendNotification(handler, "textDocument/didOpen", new
+        {
+            textDocument = new { uri = "file:///hint.sv", text }
+        });
+
+        // The caret is on the CONNECTED EXPRESSION, inside the connection list.
+        int index = text.LastIndexOf("aa", StringComparison.Ordinal) + 1;
+        Hover? hover = SendRequest(handler, "textDocument/hover", new
+        {
+            textDocument = new { uri = "file:///hint.sv" },
+            position = PositionAt(text, index),
+        }) as Hover;
+
+        Assert.NotNull(hover);
+        string value = hover!.Contents.Value;
+
+        // The hint's text is there...
+        string plain = PlainText(value);
+        Assert.Contains("DATA_I", plain);
+        Assert.Contains("[7:0]", plain);
+
+        // ...and it is COLOURED, which is the whole point of moving it here.
+        Assert.Contains("<span style=\"color:", value);
+    }
+
+    /// <summary>
     /// A building block has no parser label, but its hover must still be
     /// coloured like every other hover (the signature becomes one keyword run).
     /// </summary>
@@ -641,10 +697,18 @@ public class LspHandlerEndToEndTests
         Assert.NotNull(hover);
         // BBB is 4 bits wide here; the port AAA is 8. Describing the port would
         // report [7:0], so the packed range in the label tells the two apart.
-        string value = PlainText(hover!.Contents.Value);
-        Assert.Contains("BBB", value);
-        Assert.Contains("[3:0]", value);
-        Assert.DoesNotContain("[7:0]", value);
+        //
+        // The popup has more than one paragraph now: the FIRST one is the
+        // element's own declaration, and the argument hint ("input [7:0] AAA",
+        // the port being connected) follows it. That hint is expected - the
+        // caret is inside the instantiation's connection list - so the
+        // assertion is on the first paragraph rather than on the whole popup.
+        string[] paragraphs = PlainText(hover!.Contents.Value)
+            .Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+        Assert.NotEmpty(paragraphs);
+        Assert.Contains("BBB", paragraphs[0]);
+        Assert.Contains("[3:0]", paragraphs[0]);
+        Assert.DoesNotContain("[7:0]", paragraphs[0]);
     }
 
     /// <summary>

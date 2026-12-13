@@ -95,8 +95,20 @@ and the declaration label below it.
 
 Then walk the caret with the arrow keys **across** that error and out the other
 side. The popup must appear once, after the caret stops - it must **not blink**
-(close / reopen) on every key press. Move the caret over clean code: no popup.
-That is deliberate; the trigger is a diagnostic, not every caret move.
+(close / reopen) on every key press. Move the caret over clean code (and outside
+any argument list): no popup.
+
+**One popup, in colour.** The argument hint is part of this popup now, so there
+must be no second (monochrome) signature-help popup. Put the caret inside a port
+connection list - e.g. on `aa` in `.DATA_I ( aa )` - and stop. A single popup
+must appear containing both:
+
+- the argument hint `input [7:0] DATA_I`, **in colour**;
+- the error `● bit width mismatch 8 <- 3` above it.
+
+The error line must appear **once** and carry **no** `(verilog/...)` rule id, and
+the hint must not push the error out of the popup (they used to fight over the
+same area).
 
 ### 8. Auto-connect does not deepen the indent
 
