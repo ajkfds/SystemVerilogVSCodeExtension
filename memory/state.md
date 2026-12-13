@@ -1,6 +1,12 @@
 # 現在の状態
 
-- 最終更新: **popup を hover 一本に統合（引数 hint を色付きで hover に載せた）**。
+- 最終更新: **portgroup コメントの字下げを 2 経路で揃えた**。補完
+  （`SnippetBuilder`）は `indent`、autoFormat（`CreateString`）は `memberIndent`
+  を使っており、autoFormat だけ 1 タブ深かった。**3 つの `CreateString` を
+  `indent` に揃えた**（コメントは接続リスト全体に掛かるので `);` と同じ深さ）。
+  テスト **467 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「portgroup コメントは文の字下げ (確定)」。
+- 直前: **popup を hover 一本に統合（引数 hint を色付きで hover に載せた）**。
   port 説明（`input [7:0] DATA_I`）がモノクロだったのは、標準の
   `textDocument/signatureHelp` の `SignatureInformation.label` が**プレーンテキスト**
   だから（palette run を運べない）。同じデータを **hover**（inline HTML）に載せ、
@@ -628,6 +634,27 @@
   - `TheArgumentHint_IsRequestedOnCaretMove`（旧 `SignatureHelp_IsReRequestedOnCaretMove`）。
   - `Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal` は
     **最初の段落**だけを見るよう変更（2 段落目が引数 hint になったため）。
+
+### portgroup コメントは文の字下げ (確定)
+
+- **症状**: module 名の補完（Insert Module Instance）と autoFormat で
+  **portgroup コメントの字下げが違う**。補完は字下げ無し、autoFormat は 1 タブ深い。
+- **原因**: 生成経路が 2 つあり、コメントに渡す字下げが食い違っていた。
+  - `SnippetBuilder.BuildInstantiationTemplate` … `indent`
+  - `ModuleInstantiation.CreateString` / `ProgramInstantiation` /
+    `InterfaceInstance` … `memberIndent`（= `indent + "\t"`）
+- **修正**: **3 つの `CreateString` 側を `indent` に揃えた**。
+  コメントは**接続リスト全体**に掛かるものなので、`);` と同じ
+  **文の字下げ**が正しい。port 行は 1 タブ深いまま。
+- **注意**: この 3 つは**同じツール群から呼ばれる**ので、片方だけ直すと
+  対象を変えた瞬間に崩れる。`ProgramInstantiation` / `InterfaceInstance` も
+  同時に直すこと（前回の「1 タブ深く」で 3 つ揃えたのと同じ理由）。
+- テスト:
+  - `Snippet_ModuleInstance_PortGroupCommentIsNotIndented`（補完側 = 基準）
+  - `Snippet_AutoFormat_DoesNotIndentThePortGroupComment`（autoFormat 側）
+  - `AutoFormat_PortGroupCommentIsAtTheStatementIndentForEveryKind`
+    （`textDocument/formatting` 経由）
+  - 修正を戻すと autoFormat 側の 2 件が落ちることを確認済み。
 
 ### インスタンスの整形は 1 タブ深く (確定)
 

@@ -442,6 +442,142 @@ public class SnippetTests : IDisposable
     }
 
     /// <summary>
+    /// Insert Module Instance writes a port-group comment at the statement's
+    /// indent, not one tab deeper.
+    /// </summary>
+    /// <remarks>
+    /// This is the reference the other path must match: autoFormat reformats
+    /// the SAME instantiation, so if the two disagree, running the formatter
+    /// silently moves the comment. Pinned together with
+    /// <c>Snippet_AutoFormat_DoesNotIndentThePortGroupComment</c>.
+    /// </remarks>
+    [Fact]
+    public void Snippet_ModuleInstance_PortGroupCommentIsNotIndented()
+    {
+        LspHandler handler = CreateInitializedHandler();
+        const string text =
+            "module leaf\n" +
+            "(\n" +
+            "  // @portgroup: io\n" +
+            "  input logic a,\n" +
+            "  output logic b\n" +
+            ");\n" +
+            "endmodule\n" +
+            "module top();\n" +
+            "endmodule\n";
+        string uri = WriteFile("snippetgroups.sv", text);
+        DidOpen(handler, uri, text);
+
+        JsonElement result = Request(handler, "rtl/snippet", new
+        {
+            textDocument = new { uri },
+            position = new { line = 8, character = 0 },
+            kind = "moduleInstance",
+            argument = "leaf",
+        });
+
+        string snippetText = result.GetProperty("snippets")[0].GetProperty("snippetText").GetString() ?? "";
+        // The comment is at the statement's indent (column 0 in this module
+        // body) and the port rows are one tab in.
+        Assert.Contains("\n// io\n", snippetText);
+        Assert.DoesNotContain("\n\t// io", snippetText);
+        Assert.Contains("\n\t.a\t", snippetText);
+    }
+
+    /// <summary>
+    /// autoFormat must NOT indent a port-group comment: it stays at the
+    /// statement's indent, like the snippet writes it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Reported: Insert Module Instance (autocomplete) and autoFormat indented
+    /// the <c>// @portgroup</c> comment differently. The snippet wrote it at
+    /// <c>indent</c> while autoFormat wrote it at <c>indent + tab</c>, so
+    /// reformatting an instantiation that the snippet had produced moved the
+    /// group comment one tab right.
+    /// </para>
+    /// <para>
+    /// The group comment annotates the rows below it, but it is a comment on
+    /// the connection LIST, so it belongs at the statement's indent - the same
+    /// place the closing <c>);</c> goes. The port rows keep their extra tab.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Snippet_AutoFormat_DoesNotIndentThePortGroupComment()
+    {
+        LspHandler handler = CreateInitializedHandler();
+        const string text =
+            "module leaf\n" +
+            "(\n" +
+            "  // @portgroup: io\n" +
+            "  input logic a,\n" +
+            "  output logic b\n" +
+            ");\n" +
+            "endmodule\n" +
+            "module top();\n" +
+            "  leaf u_leaf(.a(sig), .b(out_sig));\n" +
+            "endmodule\n";
+        string uri = WriteFile("groups.sv", text);
+        DidOpen(handler, uri, text);
+
+        JsonElement result = Request(handler, "rtl/snippet", new
+        {
+            textDocument = new { uri },
+            position = new { line = 8, character = 10 },
+            kind = "autoFormat",
+        });
+
+        string snippetText = result.GetProperty("snippets")[0].GetProperty("snippetText").GetString() ?? "";
+        // The comment sits at the statement's indent (two spaces)...
+        Assert.Contains("\n  // io\n", snippetText);
+        // ...and NOT one tab deeper.
+        Assert.DoesNotContain("\n  \t// io", snippetText);
+        // The port rows still have the extra tab.
+        Assert.Contains("\n  \t.a\t", snippetText);
+    }
+
+    /// <summary>
+    /// All three instantiation kinds put the port-group comment at the
+    /// statement's indent - the same place, whichever kind is formatted.
+    /// </summary>
+    /// <remarks>
+    /// <c>ModuleInstantiation</c>, <c>ProgramInstantiation</c> and
+    /// <c>InterfaceInstance</c> each build their own text, and the same tool
+    /// set drives all three. Fixing one and not the others means the comment
+    /// jumps by a tab as soon as the target kind changes, so all three are
+    /// pinned here.
+    /// </remarks>
+    [Fact]
+    public void AutoFormat_PortGroupCommentIsAtTheStatementIndentForEveryKind()
+    {
+        LspHandler handler = CreateInitializedHandler();
+        const string text =
+            "module leaf\n" +
+            "(\n" +
+            "  // @portgroup: io\n" +
+            "  input logic a\n" +
+            ");\n" +
+            "endmodule\n" +
+            "module top();\n" +
+            "  leaf u_leaf(.a(sig));\n" +
+            "endmodule\n";
+        string uri = WriteFile("allgroups.sv", text);
+        DidOpen(handler, uri, text);
+
+        JsonElement result = Request(handler, "textDocument/formatting", new
+        {
+            textDocument = new { uri },
+            options = new { tabSize = 4, insertSpaces = true },
+        });
+
+        JsonElement edits = result;
+        Assert.True(edits.GetArrayLength() > 0, "the instantiation must be reformatted");
+        string newText = edits[0].GetProperty("newText").GetString() ?? "";
+        Assert.Contains("\n  // io\n", newText);
+        Assert.DoesNotContain("\n  \t// io", newText);
+    }
+
+    /// <summary>
     /// autoFormat outside an instantiation reports a message (the menu row is
     /// disabled for the same reason).
     /// </summary>

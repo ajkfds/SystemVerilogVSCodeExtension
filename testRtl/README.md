@@ -117,6 +117,14 @@ Apply / accept several times in a row. The `.port` lines must keep exactly one
 tab of indent and the closing `);` must stay at the statement's indent. Before
 the fix each apply added one level.
 
+### 9. Port-group comment indent matches between snippet and autoFormat
+
+Insert a module instance whose module has a `// @portgroup: <name>` comment
+(`testRtl/MainImplementation/MODULE1E1.sv` does), then run **autoFormat** on the
+same instantiation. The `// <name>` line must sit at the **statement's** indent
+in both cases - the port rows are one tab deeper, the comment and the closing
+`);` are not. Before the fix autoFormat moved the comment one tab right.
+
 ## Why this is checked in by hand
 
 Every item above was verified only as far as "the server returned the right
