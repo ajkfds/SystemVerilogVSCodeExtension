@@ -408,11 +408,20 @@ public class WebviewScriptTests
         Assert.True(listener >= 0, "a caret-move listener must exist");
 
         // The listener must ask VS Code for the hints; without this the caret
-        // move does nothing and the reported symptom returns.
+        // move does nothing and the reported symptom returns. The command lives
+        // in `requestParameterHints` so the hover can be ordered AFTER it (the
+        // two popups share one area), so the listener is pinned on the call.
         int end = text.IndexOf("registerInlayHintsProvider", listener, StringComparison.Ordinal);
         Assert.True(end > listener, "could not bound the caret-move listener");
         string body = text.Substring(listener, end - listener);
-        Assert.Contains("editor.action.triggerParameterHints", body);
+        Assert.Contains("requestParameterHints", body);
+
+        // ...and that helper is what runs VS Code's own command.
+        int helperCall = text.IndexOf("function requestParameterHints", StringComparison.Ordinal);
+        Assert.True(helperCall >= 0, "the signature-help request helper must exist");
+        string helperCallBody = text.Substring(
+            helperCall, text.IndexOf("function ", helperCall + 10, StringComparison.Ordinal) - helperCall);
+        Assert.Contains("editor.action.triggerParameterHints", helperCallBody);
 
         // It must only fire for a collapsed caret: a drag-selection would
         // otherwise pop the widget up on every mouse move.
@@ -488,6 +497,58 @@ public class WebviewScriptTests
         string helperBody = text.Substring(helper, text.IndexOf("function ", helper + 10, StringComparison.Ordinal) - helper);
         Assert.Contains("getDiagnosticCollection", helperBody);
         Assert.Contains("range.contains", helperBody);
+    }
+
+    /// <summary>
+    /// The hover popup must be requested AFTER the signature-help popup.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Reported symptom: the port description appeared, then the error
+    /// description appeared, and the <b>error description vanished</b>. The two
+    /// popups share one area and the last request wins.
+    /// </para>
+    /// <para>
+    /// The signature help needs a server round-trip (a partial parse), so it
+    /// routinely resolved later than the 350ms debounce: the hover went up
+    /// first and the port description landed on top of it. The scheduler
+    /// therefore takes the pending signature-help promise and waits for it, so
+    /// the order is fixed regardless of which round-trip is slower.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Hover_IsOrderedAfterTheSignatureHelpPopup()
+    {
+        string text = StripComments(ReadScript("extension.js"));
+
+        // The listener hands the pending signature-help request to the
+        // scheduler, which is what makes the ordering possible at all.
+        int listener = text.IndexOf("onDidChangeTextEditorSelection", StringComparison.Ordinal);
+        Assert.True(listener >= 0, "a caret-move listener must exist");
+        int end = text.IndexOf("registerInlayHintsProvider", listener, StringComparison.Ordinal);
+        Assert.True(end > listener, "could not bound the caret-move listener");
+        string body = text.Substring(listener, end - listener);
+
+        int hints = body.IndexOf("requestParameterHints()", StringComparison.Ordinal);
+        Assert.True(hints >= 0, "the listener must request the signature help");
+        int scheduled = body.IndexOf("scheduleDiagnosticHover(editor,", StringComparison.Ordinal);
+        Assert.True(scheduled > hints,
+            "the listener must pass the signature-help request to the hover scheduler");
+
+        // The scheduler waits for it before asking for the hover.
+        int scheduler = text.IndexOf("function scheduleDiagnosticHover", StringComparison.Ordinal);
+        Assert.True(scheduler >= 0, "the debounced scheduler must exist");
+        int schedulerEnd = text.IndexOf("function ", scheduler + 10, StringComparison.Ordinal);
+        Assert.True(schedulerEnd > scheduler, "could not bound the scheduler");
+        string schedulerBody = text.Substring(scheduler, schedulerEnd - scheduler);
+
+        Assert.Contains("after", schedulerBody);
+        Assert.Contains("ordered.then", schedulerBody);
+        // showHover must be INSIDE the ordered continuation, not before it.
+        int thenAt = schedulerBody.IndexOf("ordered.then", StringComparison.Ordinal);
+        int hoverAt = schedulerBody.IndexOf("editor.action.showHover", StringComparison.Ordinal);
+        Assert.True(hoverAt > thenAt,
+            "showHover must run after the signature-help request settled");
     }
 
     [Fact]

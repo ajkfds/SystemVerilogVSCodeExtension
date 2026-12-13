@@ -1,12 +1,22 @@
 # 現在の状態
 
-- 最終更新: **autoConnect を port 行から繰り返すと字下げが深くなるのを修正**。
+- 最終更新: **hover のエラー二重表示と、popup の奪い合いを解消**。
+  1. **二重表示**: VS Code は publishDiagnostics を hover widget の中に
+     自動で描く。そこへ hint のメッセージを足していたので 2 部出ていた
+     （`(verilog/...)` は診断の `code`）。`HintContentReader.ToMarkdown` は
+     **ラベルだけ**を返し、クライアントは `diag.code` を写さない。
+  2. **popup が消える**: hover と signature help は**同じ領域で後に要求した方が勝つ**。
+     signature help はサーバ往復で遅いので hover の上に被さっていた。
+     `scheduleDiagnosticHover(editor, after)` が**その promise を待ってから**
+     `showHover` するようにした。テスト **463 件合格**、`dotnet build` 0 エラー。
+     詳細は下の「MouseOver popup は hint content から作る」と
+     「hover は signature help の後に出す」。
+- 直前: **autoConnect を port 行から繰り返すと字下げが深くなるのを修正**。
   字下げを caret の行から取っていた（caret は port 行＝1 段深い）ため、
   accept のたびに 1 段ずつ深くなっていた。インスタンスの先頭行から取るように
   して冪等にした。あわせて **caret を診断の上に置いた時も hover popup を出す**
   （`editor.action.showHover` を **350ms の debounce** 付きで。即時に呼ぶと
-  移動のたびに閉じて開き直してチカチカする）。テスト **462 件合格**、
-  `dotnet build` 0 エラー。詳細は下の
+  移動のたびに閉じて開き直してチカチカする）。詳細は下の
   「autoConnect の字下げはインスタンスから取る」と「caret 移動でも hover を出す」。
 - 直前: **autoFormat の named port / parameter override を 1 タブ字下げした**。
   `ModuleInstantiation.CreateString(indent)` が `indent` だけを使っていたため、
@@ -335,9 +345,23 @@
 - **実装**: `SystemVerilogCore.Documents.HintContentReader`
   - `ReadAt(parsed, index)`: 語の切り出し (`_` `$` を含む語規則) →
     `GetHintContent(index, word)`。**空白/記号の上では null**（popup を出さない）。
-  - `ToMarkdown(content, labelBlock = null)`: メッセージ → ラベル。
-    メッセージは**段落区切り (`\n\n`)**。単一改行は markdown で空白に潰れる。
-  - `SeverityGlyph`: Messages ペインと同じ `● ▲ ■ ○`。
+  - `ToMarkdown(content, labelBlock = null)`: **ラベルだけ**を返す。
+- **メッセージは描画しない (確定)**。VS Code は **publishDiagnostics を
+  hover widget の中に自動で描く**（アイコン + 本文 + `code` があれば rule id）。
+  そこへ hint のメッセージを足していたので 1 つの popup に 2 部出ていた:
+  ```
+  ● bitwidth mismatch 8 <- 7 (verilog/bit-width-mismatch-8-7)   <- 診断
+  ▲ bit width mismatch 8 <- 7                                    <- hint
+  ```
+  よって `ToMarkdown` はラベルのみ。`VerilogHintContent.Messages` は
+  **データとして残す**（desktop ホストは診断 widget が無く自前で描くため）。
+  `MessagesToMarkdown` / `SeverityGlyph` は LSP から呼ばれなくなったので削除した。
+- **rule id はクライアントが描かない (確定)**。`extension.js` は
+  `diag.code` を `vscode.Diagnostic` に写さない。`code` は**ワイヤには残る**
+  (`publishDiagnostics`) ので rule 抑制やツールは使える。表示するかは host の裁量。
+- テスト: `Hover_DoesNotRepeatTheDiagnosticMessages`（`▲` / `Implicit net
+  declaration` / `unused` を**含まない**ことを固定 + ラベルは残る）。
+  `HintContent_CarriesTheMessagesAtThePosition` は**データ側**の回帰として残る。
 - **`InMemoryFile.GetHintContentAt` は `ParsedDocument` を通す**（`_parsedDocument`
   直読みではない）。`didOpen` は buffer を登録するだけで parse しないので、
   直読みだと**開いた直後の最初の hover が空になる**（テスト 5 件が落ちて判明）。
@@ -362,9 +386,7 @@
   （caret がトークンの「前」にある状態は hover とみなさない）。テストは語の
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
-- テスト: `Hover_IncludesTheParserMessagesAtThePosition`（`▲ Implicit net
-  declaration` / `■ unused` が出る）。既存の hover テスト 5 件は
-  building block / annotation / Detail の回帰として残っている。
+- 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
 
 ### 名前空間のロックはファイル呼び出しを跨がない (確定)
 
@@ -562,6 +584,25 @@
   （listener が `scheduleDiagnosticHover` を呼ぶこと、scheduler が
   `showHover` / `DIAGNOSTIC_HOVER_DELAY_MS` / `activeTextEditor` を持つこと、
   `onDidChangeTextDocument` が `cancelDiagnosticHover` を呼ぶこと）。
+
+#### hover は signature help の後に出す (確定)
+
+- **症状**: port 説明 popup が出た後、エラー説明 popup が出て、**エラー説明が消える**。
+- **原因は順序**。hover widget と signature help widget は**同じ領域を共有し、
+  後に要求した方が勝つ**。signature help は**サーバ往復**（部分 parse）を伴うので
+  350ms の debounce より遅く返ることが多く、hover が先に出てから
+  port 説明が上に被さって hover が消えていた。
+- **修正**: `requestParameterHints()` が promise を返し、listener がそれを
+  `scheduleDiagnosticHover(editor, hints)` に渡す。scheduler は
+  `ordered.then(...)` の中で `showHover` を呼ぶ。**どちらの往復が遅くても順序が固定**される。
+- **caret の再検証は `ordered.then` の内側**で行う（signature help の往復中に
+  caret が動く可能性があるため）。
+- テスト: `WebviewScriptTests.Hover_IsOrderedAfterTheSignatureHelpPopup`
+  （listener が `requestParameterHints()` を先に呼び `scheduleDiagnosticHover(editor,` に
+  渡すこと、scheduler の `showHover` が `ordered.then` より後にあること）。
+- `SignatureHelp_IsReRequestedOnCaretMove` はコマンド文字列が
+  `requestParameterHints` に移ったので、listener 側は**関数呼び出し**を、
+  ヘルパ側は**コマンド文字列**を固定する形に更新した。
 
 ### インスタンスの整形は 1 タブ深く (確定)
 

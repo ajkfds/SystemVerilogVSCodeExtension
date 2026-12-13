@@ -494,22 +494,33 @@ public class LspHandlerEndToEndTests
     }
 
     /// <summary>
-    /// The popup must carry the parser's <b>messages at the position</b>, which
-    /// is what <c>ParsedDocument.GetHintContent</c> adds over the symbol table.
+    /// The popup must <b>not</b> repeat the messages that the published
+    /// diagnostics already carry.
     /// </summary>
     /// <remarks>
-    /// A mouse-over is where a reader notices a warning without opening the
-    /// Problems pane, and the desktop editor's hint has always shown these
-    /// lines. The hover used to answer from the symbol table alone, so the
-    /// message never appeared.
+    /// <para>
+    /// The hover used to append the parser's messages at the position, because
+    /// VS Code only asks for a hover on mouse-over and a reader who moved the
+    /// caret onto an error saw nothing. The messages are now published as
+    /// diagnostics, and <b>VS Code draws a diagnostic inside the hover widget
+    /// itself</b> (severity icon, text and the rule id). Appending them from the
+    /// hint as well put two copies of every error in one popup:
+    /// </para>
+    /// <code>
+    /// ● bitwidth mismatch 8 &lt;- 7 (verilog/bit-width-mismatch-8-7)   &lt;- diagnostic
+    /// ▲ bit width mismatch 8 &lt;- 7                                    &lt;- hint
+    /// </code>
+    /// <para>
+    /// So the hint's messages stay on <c>VerilogHintContent.Messages</c> for
+    /// hosts that draw the popup themselves (the desktop editor, where no
+    /// diagnostic widget exists), and the LSP hover renders the label only.
+    /// </para>
     /// </remarks>
     [Fact]
-    public void Hover_IncludesTheParserMessagesAtThePosition()
+    public void Hover_DoesNotRepeatTheDiagnosticMessages()
     {
         InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
         LspHandler handler = new LspHandler(core);
-        // An undeclared identifier is an error the parser records at its own
-        // offset, so the hover over it must carry that message.
         string text =
             "module top;\n"
             + "  assign undeclared_signal = 1'b0;\n"
@@ -531,13 +542,13 @@ public class LspHandlerEndToEndTests
 
         Assert.NotNull(hover);
         string value = hover!.Contents.Value;
-        // The parser's messages at the position, each with its severity glyph
-        // (HintContentReader.SeverityGlyph) so the reader sees what is wrong
-        // without opening the Problems pane.
-        Assert.Contains("\u25b2", value);                       // warning
-        Assert.Contains("Implicit net declaration", value);
-        Assert.Contains("unused", value);
-        // ...and the declaration label still follows, in colour.
+
+        // No message copy and no severity glyph: the diagnostic owns those.
+        Assert.DoesNotContain("\u25b2", value);
+        Assert.DoesNotContain("Implicit net declaration", value);
+        Assert.DoesNotContain("unused", value);
+
+        // The declaration label is still there, in colour.
         Assert.Contains("<span style=\"color:", value);
     }
 
