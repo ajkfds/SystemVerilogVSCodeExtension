@@ -86,6 +86,23 @@ split a message mid-word, so the next row's `●` landed inside the previous
 message. Scroll to the right and confirm the text is complete, then scroll back
 - the vertical list must still scroll normally.
 
+### 7. Hover popup on a caret move
+
+Put the caret on an error / warning (one with a `●` / `▲` in the gutter) **without
+moving the mouse**. The same popup as a mouse-over must appear, with the parser's
+message at the top (`▲ bit width mismatch 8 <- 4`) and the declaration label
+below it.
+
+Move the caret over clean code - no popup must appear. That is deliberate: the
+popup is triggered by a diagnostic, not by every caret move.
+
+### 8. Auto-connect does not deepen the indent
+
+Open Auto Connect from a **port row** (not from the module instance line), press
+Apply / accept several times in a row. The `.port` lines must keep exactly one
+tab of indent and the closing `);` must stay at the statement's indent. Before
+the fix each apply added one level.
+
 ## Why this is checked in by hand
 
 Every item above was verified only as far as "the server returned the right

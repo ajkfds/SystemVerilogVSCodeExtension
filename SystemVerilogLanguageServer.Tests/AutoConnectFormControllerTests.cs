@@ -124,8 +124,7 @@ public class AutoConnectFormControllerTests : IDisposable
         return new AutoConnectFormController(
             parsed,
             index,
-            resolveIndex: () => index,
-            getIndent: _ => "  ");
+            resolveIndex: () => index);
     }
 
     private async Task<AutoConnectFormController> CreateDefaultControllerAsync()

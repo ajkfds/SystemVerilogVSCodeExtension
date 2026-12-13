@@ -120,7 +120,7 @@ public class UiControllerRoundTripTests : IDisposable
         int index = ModuleText.IndexOf("u_child", StringComparison.Ordinal);
 
         SystemVerilogCore.Snippets.AutoConnect.AutoConnectFormController controller = new(
-            parsed, index, resolveIndex: () => index, getIndent: _ => "  ");
+            parsed, index, resolveIndex: () => index);
 
         UiNode before = controller.Build();
         // Row 0 is selected: its marker is the triangle, row 1 has none.
@@ -151,7 +151,7 @@ public class UiControllerRoundTripTests : IDisposable
         int index = ModuleText.IndexOf("u_child", StringComparison.Ordinal);
 
         SystemVerilogCore.Snippets.AutoConnect.AutoConnectFormController controller = new(
-            parsed, index, resolveIndex: () => index, getIndent: _ => "  ");
+            parsed, index, resolveIndex: () => index);
 
         List<string> before = Flatten(controller.Build()).OfType<UiText>().Select(t => t.Text).ToList();
         Assert.Contains(".clk_i() \u2192 clk", before);
@@ -180,7 +180,7 @@ public class UiControllerRoundTripTests : IDisposable
         int index = ModuleText.IndexOf("u_child", StringComparison.Ordinal);
 
         SystemVerilogCore.Snippets.AutoConnect.AutoConnectFormController controller = new(
-            parsed, index, resolveIndex: () => index, getIndent: _ => "  ");
+            parsed, index, resolveIndex: () => index);
         controller.Build();
 
         UiActionResult closed = controller.Handle(new UiEvent { Kind = "key", Key = "Escape" });
@@ -201,7 +201,7 @@ public class UiControllerRoundTripTests : IDisposable
         int index = ModuleText.IndexOf("u_child", StringComparison.Ordinal);
 
         SystemVerilogCore.Snippets.AutoConnect.AutoConnectFormController controller = new(
-            parsed, index, resolveIndex: () => index, getIndent: _ => "  ");
+            parsed, index, resolveIndex: () => index);
 
         string json = JsonSerializer.Serialize(controller.Build());
         using JsonDocument doc = JsonDocument.Parse(json);

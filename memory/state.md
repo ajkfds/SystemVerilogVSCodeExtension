@@ -1,11 +1,17 @@
 # 現在の状態
 
-- 最終更新: **autoFormat の named port / parameter override を 1 タブ字下げした**。
+- 最終更新: **autoConnect を port 行から繰り返すと字下げが深くなるのを修正**。
+  字下げを caret の行から取っていた（caret は port 行＝1 段深い）ため、
+  accept のたびに 1 段ずつ深くなっていた。インスタンスの先頭行から取るように
+  して冪等にした。あわせて **caret を診断の上に置いた時も hover popup を出す**
+  （`editor.action.showHover`）。テスト **462 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「autoConnect の字下げはインスタンスから取る」と
+  「caret 移動でも hover を出す」。
+- 直前: **autoFormat の named port / parameter override を 1 タブ字下げした**。
   `ModuleInstantiation.CreateString(indent)` が `indent` だけを使っていたため、
   Insert Module Instance（`indent + "\t"`）と食い違っていた。
   `ProgramInstantiation` / `InterfaceInstance` も同じ形に揃えた。
-  テスト **460 件合格**、`dotnet build` 0 エラー。詳細は下の
-  「インスタンスの整形は 1 タブ深く (確定)」。
+  詳細は下の「インスタンスの整形は 1 タブ深く (確定)」。
 - 直前: **Messages の行から診断コードを外し、折り返しをやめて横スクロールにした**。
   あわせて hover の `type:` / `bit width:` 行を削除（ラベルと重複していた）。
   詳細は下の「Messages は 1 カラム・折り返さない」と
@@ -488,6 +494,56 @@
 - 実装済み: `portConnectionCreate` (Fill Port Connections) /
   `connectionCheck` (Connection Check)。拡張のコマンドは
   `systemverilogLsp.snippet.portConnectionsForm` / `...connectionCheckForm`。
+
+### autoConnect の字下げはインスタンスから取る (確定)
+
+- **症状**: port 行に caret を置いて autoConnect → accept を繰り返すと、
+  port 行の字下げが**1 回ごとに 1 段深くなる**。module 宣言行から始めた時は
+  起きない。
+- **原因**: 字下げを**caret の行**から取っていた (`GetLineIndent`)。
+  caret は通常 **port 行**にあり、その行は既に**文より 1 段深い**。
+  その深さを次の再生成の `indent` として渡すので、accept のたびに 1 段増える。
+  module 宣言行では caret の字下げ＝文の字下げなので露見しなかった。
+- **修正**: `AutoConnectBuilder.Apply` が**インスタンスの先頭行**から字下げを取る
+  (`GetInstantiationIndent`)。`indent` 引数は**廃止**した
+  （ホストが渡せる形だと、また caret 由来の値を渡されて同じバグになる）。
+  `AutoConnectFormController` の `getIndent` コールバックも削除。
+  - 変更: `AutoConnectBuilder.Apply(parsed, index, selections)` /
+    `AutoConnectFormController(parsed, index, resolveIndex)` /
+    `InMemoryFile.ApplyAutoConnect(index, selections)` /
+    `LspHandler.HandleAutoConnectApply` は `GetLineIndent` を呼ばない。
+- **教訓**: **再生成の入力に caret の位置を使ってはいけない**。
+  caret は「どのインスタンスか」を決めるためだけのもの。
+  整形の材料は**対象のソース**から取る（そうすれば操作は冪等になる）。
+- テスト: `AutoConnectApply_FromAPortRow_DoesNotDeepenTheIndent`
+  （caret を `.DATA_I` 行に置いて apply し、`\n  \t\t` が出ないこと）。
+  `AutoConnectApply_RebuildsTheInstantiation` は `\n  \t.clk\t` と
+  末尾 `\n  );` も固定。
+
+### caret 移動でも hover を出す (確定)
+
+- **症状**: error message の popup が**マウスオーバーでしか出ない**。
+  caret を診断の上に置いても何も出ない。
+- **server 側は既に対応済み**: `textDocument/hover` は
+  `ParsedDocument.GetHintContent` を一次情報にしていて、その位置の
+  **パーサのメッセージ**（`▲ bit width mismatch ...` など）を返す。
+  足りないのは**クライアントが要求を出していない**こと。
+  VS Code は hover provider を**マウスオーバーでしか呼ばない**。
+- **修正（クライアント）**: 既存の caret 移動 listener
+  (`onDidChangeTextEditorSelection`) に、**診断が caret を覆っている時**
+  `editor.action.showHover` を実行する分岐を足した。
+  - 診断は `getDiagnosticCollection()` が持つ**サーバ発行のもの**を見る
+    (`hasDiagnosticAt`)。「そこに説明すべきものがあるか」だけを判定し、
+    **何を出すかは server が決める**（hover を呼ぶだけ）。
+  - 範囲が 0 長の診断があるので `contains` だけでは足りない。
+    `start.isEqual` / `end.isEqual` も見る。
+  - VS Code のコマンドを使うので、popup の見た目・閉じ方は
+    マウスオーバーと同一。
+  - 無条件に出さない理由: caret 移動のたびに popup が出ると編集中に邪魔。
+    診断の上だけに限定する。
+- テスト: `WebviewScriptTests.Hover_IsRequestedWhenTheCaretMovesOntoADiagnostic`
+  （`editor.action.showHover` / `hasDiagnosticAt` / `isEmpty` /
+  `range.contains` の存在を固定）。
 
 ### インスタンスの整形は 1 タブ深く (確定)
 

@@ -424,6 +424,50 @@ public class WebviewScriptTests
         Assert.True(helper >= 0, "the argument-list check must exist");
     }
 
+    /// <summary>
+    /// A caret move onto a diagnostic must ask for the hover popup.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The server's <c>textDocument/hover</c> already carries the parser's
+    /// messages at the position, so the content was there - but VS Code only
+    /// asks for a hover on mouse-over, so a reader who moved the caret onto an
+    /// error saw nothing. The extension therefore runs VS Code's own
+    /// <c>editor.action.showHover</c> after the caret moves onto a published
+    /// diagnostic.
+    /// </para>
+    /// <para>
+    /// Two things matter: the trigger is the DIAGNOSTIC (so a caret move over
+    /// clean code does not pop a hover up on every keystroke), and the command is
+    /// VS Code's (so the popup behaves exactly like the mouse-over one - the
+    /// content still comes from the server).
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Hover_IsRequestedWhenTheCaretMovesOntoADiagnostic()
+    {
+        string text = StripComments(ReadScript("extension.js"));
+
+        int listener = text.IndexOf("onDidChangeTextEditorSelection", StringComparison.Ordinal);
+        Assert.True(listener >= 0, "a caret-move listener must exist");
+        int end = text.IndexOf("registerInlayHintsProvider", listener, StringComparison.Ordinal);
+        Assert.True(end > listener, "could not bound the caret-move listener");
+        string body = text.Substring(listener, end - listener);
+
+        Assert.Contains("editor.action.showHover", body);
+        Assert.Contains("hasDiagnosticAt", body);
+        // Only a collapsed caret, like the signature-help request.
+        Assert.Contains("isEmpty", body);
+
+        // The check reads the diagnostics the server published, so the pane /
+        // editor marks and the popup cannot disagree.
+        int helper = text.IndexOf("function hasDiagnosticAt", StringComparison.Ordinal);
+        Assert.True(helper >= 0, "the diagnostic-at-position check must exist");
+        string helperBody = text.Substring(helper, text.IndexOf("function ", helper + 10, StringComparison.Ordinal) - helper);
+        Assert.Contains("getDiagnosticCollection", helperBody);
+        Assert.Contains("range.contains", helperBody);
+    }
+
     [Fact]
     public void Webview_RefusesEditsWithoutARange()
     {

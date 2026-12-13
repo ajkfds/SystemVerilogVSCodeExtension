@@ -296,9 +296,70 @@ public class AutoConnectTests : IDisposable
         Assert.Contains(".data_o", newText);
         Assert.Contains("data_o", newText);
 
+        // The statement is at two spaces, so the connections are one tab
+        // deeper and the closing line is back at two spaces.
+        Assert.Contains("\n  \t.clk\t", newText);
+        Assert.EndsWith("\n  );", newText);
+
         // the edit covers the instantiation (line 6)
         JsonElement range = edit.GetProperty("range");
         Assert.Equal(6, range.GetProperty("start").GetProperty("line").GetInt32());
+    }
+
+    /// <summary>
+    /// Applying repeatedly with the caret ON a port row must not deepen the
+    /// indent.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The rebuild used to take its indent from the caret's line. The caret is
+    /// normally on a connection row, which is already one level deeper than the
+    /// statement, so every accept fed the deeper indent back in and the
+    /// connections crept rightwards. Starting from the module declaration line
+    /// hid the bug, because there the caret's indent IS the statement's.
+    /// </para>
+    /// <para>
+    /// The indent is now derived from the instantiation's own first line, so
+    /// the operation is idempotent: applying twice gives the same text.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void AutoConnectApply_FromAPortRow_DoesNotDeepenTheIndent()
+    {
+        // Already reformatted: the caret will sit on the .DATA_I row.
+        const string text =
+            "module child(input [7:0] DATA_I, input CLK_I);\n" +
+            "endmodule\n" +
+            "module top;\n" +
+            "  wire [7:0] data;\n" +
+            "  wire clk;\n" +
+            "  child u_child (\n" +
+            "  \t.DATA_I\t( data ),\n" +
+            "  \t.CLK_I\t( clk )\n" +
+            "  );\n" +
+            "endmodule\n";
+        string uri = WriteFile("ac_repeat.sv", text);
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        // caret inside ".DATA_I" on line 6 - a connection row, not the statement
+        JsonElement result = Request(handler, "rtl/autoConnectApply", new
+        {
+            textDocument = new { uri },
+            position = new { line = 6, character = 6 },
+            selections = new { DATA_I = "data", CLK_I = "clk" },
+        });
+
+        Assert.Equal(1, result.GetArrayLength());
+        string newText = result[0].GetProperty("newText").GetString() ?? "";
+
+        // the connections keep ONE tab, and the statement keeps its two spaces
+        Assert.StartsWith("child u_child (\n", newText);
+        Assert.Contains("\n  \t.DATA_I\t", newText);
+        Assert.Contains("\n  \t.CLK_I\t", newText);
+        Assert.EndsWith("\n  );", newText);
+        // no deeper level crept in
+        Assert.DoesNotContain("\n  \t\t", newText);
     }
 
     /// <summary>
