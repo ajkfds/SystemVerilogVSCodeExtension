@@ -1,9 +1,12 @@
 # 現在の状態
 
-- 最終更新: **hover を inline HTML 一本にした（fence / TextMate grammar を廃止）**。
-  サーバ・クライアント・`package.json`・生成スクリプト・README まで一掃し、
-  テスト **457 件合格**、`dotnet build` 0 エラー。詳細は下の
-  「hover は inline HTML 一本 (完了)」と `memory/history/archive-02.md`。
+- 最終更新: **Messages の行から診断コードを外し、折り返しをやめて横スクロールにした**。
+  あわせて hover の `type:` / `bit width:` 行を削除（ラベルと重複していた）。
+  テスト **459 件合格**、`dotnet build` 0 エラー。詳細は下の
+  「Messages は 1 カラム・折り返さない」と「MouseOver popup は hint content から作る」。
+- 直前: **hover を inline HTML 一本にした（fence / TextMate grammar を廃止）**。
+  サーバ・クライアント・`package.json`・生成スクリプト・README まで一掃。
+  詳細は下の「hover は inline HTML 一本 (完了)」と `memory/history/archive-02.md`。
 - 直前: **改行コードは LF に統一する規約を `.agents/overview.md` に追加**。
   前回 `replace_in_file` が失敗した原因は CRLF / LF 混在だった。
   `core.autocrlf=false` なので書いた改行がそのままコミットされる。
@@ -332,9 +335,16 @@
   `HintContentReader.ToMarkdown(hint, labelBlock)` に full parse のラベルを渡す。
 - **building block 名は hint に label が無い**（`getPopupTarget` が解決するのは
   data object / function / typedef / macro で、module 名は宣言であって参照ではない）。
-  その場合は従来どおり symbol table の signature を**同じ fence** で出す。
-- **`Detail` 行** (`type: logic [7:0]`, `ports: ...`) は hint が持たないので
-  symbol table から足す。
+  その場合は symbol table の signature を**同じ inline HTML** で出す。
+- **`Detail` 行は「ラベルが持てない情報だけ」**（`value: 8`, `ports: ...`）。
+  hint が持たないので symbol table から足す。
+  - **data object の `type:` / `bit width:` は出さない**。上のラベルが既に
+    `logic [7:0] aaaa` と書いており、markdown は**単一改行を空白に潰す**ので
+    `type: logic [7:0] bit width: 8` という 1 行の重複になっていた。
+    幅はラベルの `[7:0]` で読める。`BuildElementDetail` から該当ブロックを削除。
+  - テスト: `Hover_IncludesParserDetail`（`type: ` / `bit width: ` を
+    **含まない**ことを固定）。ポートの区別はラベルの `[3:0]` / `[7:0]` で見る
+    （`Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal`）。
 - **注意 (hint 経路の仕様)**: 語の**直前が空白**の位置は hint が null を返す
   （caret がトークンの「前」にある状態は hover とみなさない）。テストは語の
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
@@ -761,16 +771,35 @@
   `WebviewScriptTests.DidSave_DoesNotRedrawBeforeTheServerReParsed` が
   クライアント側の順序を固定する。
 
-### Messages は 1 カラム (確定)
+### Messages は 1 カラム・折り返さない (確定)
 
 - 1 メッセージ = **1 行**: `マーク[行番号] メッセージ` (例 `●[12] undeclared identifier`)。
   以前は マーク / 位置 / 本文 の 3 カラム横並びで、狭いサイドバーでは
   本文が押し出されていた。
+- **診断コードは出さない**。`●[18] floating input [verilog/floating-input]` の
+  `[verilog/floating-input]` はルール id で、狭い pane では最も長いのに
+  読み手にとって最も不要。`publishDiagnostics` には残るので、
+  必要ならクライアントが拾える。`MessageListEntry.Code` は削除した。
+- **折り返さず横スクロール**。`UiText.NoWrap = true` を立て、
+  クライアントは `white-space: pre` で 1 行のまま、pane 側が
+  `body { overflow-x: auto }` で横スクロールする。
+  - 折り返すと**メッセージが語の途中で切れ、次の行のマークが前の
+    メッセージの途中に落ちる**ので、一覧が走査できなくなる。
+  - スクロールバーは **`body` に 1 つだけ**。`#root` に置くと
+    最終行の下に出て、一番下までスクロールしないと触れない。
+    行ごとに `overflow` を付けると**メッセージごとにスクロールバー**が
+    出るので、どちらも不可。
+  - `NoWrap` は **`Kind` と別の軸**にしてある。`Kind` は 1 択
+    (normal / muted / monospace / error / warning …) なので、
+    enum に `NoWrap` を足すと**重要度の色が消える**。
 - `scope == "workspace"` の時だけファイル名を出す (`●[top.sv:12] ...`)。
   current file scope では全行同じファイルなので幅の無駄。
 - 実装は `MessageListController.BuildRow` / `BuildLine`。row は
   `Horizontal = false` で **UiText 1 つだけ** (2 つ目を足すと 3 カラムに戻る)。
 - 旧テスト (`loc:` ノード前提) は `sev:` の行テキスト前提に更新した。
+- テスト: `Build_MessageRowsDoNotWrap` (NoWrap と重要度色の両立)、
+  `Renderer_HonoursTheNoWrapFlag` (renderer の `node.noWrap` と
+  `messageView.js` の `body { overflow-x: auto; }`)。
 
 ### wrapper の Simulation ダミーメニュー
 
@@ -833,6 +862,9 @@
 - **サーバ記述 UI**: `SystemVerilogCore.Ui.UiNode` (stack / text / button / divider) をサーバが返し、
   拡張は描画と入力転送だけを行う。色はセマンティック (`Primary` / `Danger` / ...) で、各ホストが
   自前のパレットに写す。語彙を増やすのは両側の変更になるので安易に増やさない。
+  ただし **`UiText` のプロパティ追加は語彙追加ではない**（例 `NoWrap`: 折り返すかは
+  行の形から決まる意味で、描き方はホストの裁量）。`Kind` に詰め込むと 1 択の軸が
+  壊れる（重要度の色が消える）ので、直交する性質はプロパティにする。
 - **メニュー / ツール / スニペット / メッセージ一覧は C# が単一の定義**。
   VS Code 側の `package.json` は `HierarchyMenuCatalog` から生成する (`npm run generate-menu`)。
   VS Code は `contributes` を読み込み時に一度しか読まないため、生成を忘れると

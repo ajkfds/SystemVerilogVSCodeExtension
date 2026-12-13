@@ -16,7 +16,7 @@ namespace SystemVerilogLanguageServer.Tests;
 public class MessageListControllerTests
 {
     private static MessageListController.MessageListEntry Entry(
-        string severity, string file = "top.sv", int line = 0, string message = "m", string? code = null)
+        string severity, string file = "top.sv", int line = 0, string message = "m")
         => new()
         {
             Uri = "file:///" + file,
@@ -25,7 +25,6 @@ public class MessageListControllerTests
             Character = 0,
             Severity = severity,
             Message = message,
-            Code = code,
         };
 
     private static List<UiNode> Flatten(UiNode node)
@@ -69,7 +68,8 @@ public class MessageListControllerTests
     }
 
     /// <summary>
-    /// A row is a SINGLE column: <c>mark[line] message</c>.
+    /// A row is a SINGLE column: <c>mark[line] message</c>, without the
+    /// diagnostic code.
     ///
     /// <para>
     /// The pane used to lay the mark, the location and the text out as three
@@ -78,13 +78,18 @@ public class MessageListControllerTests
     /// text node now - this pins that it stays one (a second child would be the
     /// three-column layout coming back).
     /// </para>
+    /// <para>
+    /// The diagnostic code (<c>[verilog/floating-input]</c>) is not shown: it is
+    /// a rule id for tooling and was the longest part of the line. It still
+    /// travels in <c>publishDiagnostics</c>.
+    /// </para>
     /// </summary>
     [Fact]
     public void Build_RendersEachMessageAsOneLine()
     {
         List<MessageListController.MessageListEntry> entries = new()
         {
-            Entry("error", "top.sv", 11, "undeclared identifier", "E42"),
+            Entry("error", "top.sv", 11, "undeclared identifier"),
         };
 
         MessageListController controller = new(_ => entries);
@@ -95,7 +100,31 @@ public class MessageListControllerTests
         Assert.False(row.Horizontal);
         UiText text = Assert.Single(row.Children.OfType<UiText>());
 
-        Assert.Equal("\u25cf[12] undeclared identifier [E42]", text.Text);
+        Assert.Equal("\u25cf[12] undeclared identifier", text.Text);
+        // no "[code]" suffix
+        Assert.DoesNotContain("[", text.Text.Substring(text.Text.IndexOf(']') + 1));
+    }
+
+    /// <summary>
+    /// A message row must not wrap: the pane scrolls sideways instead.
+    ///
+    /// <para>
+    /// In a narrow Auxiliary Bar a wrapped message split mid-word, so the next
+    /// entry's glyph landed inside the previous message and the list stopped
+    /// being scannable. The flag is on the text, and it is separate from
+    /// <see cref="UiTextKind"/> so the severity colour survives.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void Build_MessageRowsDoNotWrap()
+    {
+        MessageListController controller = new(_ => new[] { Entry("warning", "top.sv", 17) });
+
+        UiText text = Flatten(controller.Build()).OfType<UiText>().Single(t => t.Id == "sev:0");
+
+        Assert.True(text.NoWrap, "a message row must be a single line");
+        // ...and it is still coloured by severity, which is a separate axis.
+        Assert.Equal(UiTextKind.Warning, text.Kind);
     }
 
     /// <summary>

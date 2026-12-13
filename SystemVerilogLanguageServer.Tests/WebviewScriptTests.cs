@@ -134,6 +134,38 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// A text the server marks <c>noWrap</c> must be rendered so it does not
+    /// break, and the Messages pane must scroll sideways for it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The flag is orthogonal to <c>kind</c> (a warning line can also be one
+    /// line), so the renderer keys on the property, not on a kind name.
+    /// </para>
+    /// <para>
+    /// The scrollbar has to be on ONE element. A row that overflowed on its own
+    /// would give every message its own scrollbar, which is worse than wrapping.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Renderer_HonoursTheNoWrapFlag()
+    {
+        string renderer = StripComments(ReadScript("uiRenderer.js"));
+        Assert.Contains("node.noWrap", renderer);
+        Assert.Contains(".text.nowrap", renderer);
+        Assert.Contains("white-space: pre;", renderer);
+
+        string pane = StripComments(ReadScript("messageView.js"));
+        // The pane passes its layout rules through buildDocument.
+        Assert.Contains("extraCss", pane);
+        // ...and those rules put the horizontal scrollbar on ONE element, which
+        // must be the viewport (body): on #root the bar would sit below the last
+        // message and be unreachable without scrolling the list to the bottom.
+        Assert.Contains("overflow-x: auto", pane);
+        Assert.Contains("body { overflow-x: auto; }", pane);
+    }
+
+    /// <summary>
     /// The UI scripts must not contain the domain rules that moved to C#: their
     /// reappearance would mean the duplication came back.
     /// </summary>

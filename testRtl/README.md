@@ -74,10 +74,17 @@ top: MODULE1 (TEST_MODULE1.MODULE1)
 Each section must carry **its own** root and its own file list — a single
 merged list would lose which path belongs to which project.
 
-### 6. Messages is one column
+### 6. Messages is one line, scrolled sideways
 
 Open the Messages pane in a narrow Auxiliary Bar. Each row is one line,
-`●[12] message`, and must wrap readably (not be pushed out of view).
+`●[12] message`, **without the diagnostic code** (`[verilog/floating-input]`
+must not appear).
+
+A line longer than the pane must **not** wrap: a horizontal scrollbar appears at
+the bottom of the pane and the row keeps its full width. Wrapping is what used to
+split a message mid-word, so the next row's `●` landed inside the previous
+message. Scroll to the right and confirm the text is complete, then scroll back
+- the vertical list must still scroll normally.
 
 ## Why this is checked in by hand
 

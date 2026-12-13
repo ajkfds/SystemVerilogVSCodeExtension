@@ -280,15 +280,21 @@ public class LspHandlerEndToEndTests
     }
 
     /// <summary>
-    /// The hover response must include the parser-side detail (data type, bit
-    /// width, value, port list), not just the name and the definition path.
+    /// The hover response must include the parser-side detail the label cannot
+    /// show (value, port list), not just the name and the definition path.
     ///
     /// <para>
     /// The editor's mouse-over hint renders the element's label, which shows
     /// this information; the language server has to state it as text. Before
     /// this, the response was only "```systemverilog\n&lt;name&gt;\n```" plus
     /// "_Defined in: ..._", i.e. the user saw the identifier and the file but
-    /// no type or width.
+    /// no value or port list.
+    /// </para>
+    /// <para>
+    /// A data object's type and width are deliberately absent: the declaration
+    /// label shown above the detail block already carries both ("logic [7:0]
+    /// aaaa"), and markdown collapses a single newline to a space, so the
+    /// repetition read as one long line "type: logic [7:0] bit width: 8".
     /// </para>
     /// </summary>
     [Fact]
@@ -308,7 +314,7 @@ public class LspHandlerEndToEndTests
             textDocument = new { uri = "file:///detail.sv", text }
         });
 
-        // the local variable: type + bit width
+        // the local variable: the label alone, no redundant type / width trailer
         int variableIndex = text.IndexOf("aaaa", StringComparison.Ordinal);
         Hover? variableHover = SendRequest(handler, "textDocument/hover", new
         {
@@ -316,8 +322,13 @@ public class LspHandlerEndToEndTests
             position = PositionAt(text, variableIndex),
         }) as Hover;
         Assert.NotNull(variableHover);
-        Assert.Contains("type: logic [7:0]", variableHover!.Contents.Value);
-        Assert.Contains("bit width: 8", variableHover.Contents.Value);
+        string variableValue = variableHover!.Contents.Value;
+        // The label carries the type and the packed range...
+        Assert.Contains("logic", PlainText(variableValue));
+        Assert.Contains("[7:0]", PlainText(variableValue));
+        // ...so the detail trailer must not repeat them.
+        Assert.DoesNotContain("type: ", variableValue);
+        Assert.DoesNotContain("bit width: ", variableValue);
 
         // the parameter: type + value
         int parameterIndex = text.IndexOf("W = 8", StringComparison.Ordinal);
@@ -618,8 +629,11 @@ public class LspHandlerEndToEndTests
 
         Assert.NotNull(hover);
         // BBB is 4 bits wide here; the port AAA is 8. Describing the port would
-        // report 8, so the width tells the two apart.
-        Assert.Contains("bit width: 4", hover!.Contents.Value);
+        // report [7:0], so the packed range in the label tells the two apart.
+        string value = PlainText(hover!.Contents.Value);
+        Assert.Contains("BBB", value);
+        Assert.Contains("[3:0]", value);
+        Assert.DoesNotContain("[7:0]", value);
     }
 
     /// <summary>

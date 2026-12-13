@@ -33,6 +33,14 @@ extension.js  ── LSP over stdio ──▶  SystemVerilogLanguageServerWrappe
 | `uiView.js` | サーバ記述フォームの webview ホスト (open / event / close) |
 | `uiRenderer.js` | `UiNode` ツリーを DOM にするレンダラ (語彙は stack / text / button / divider のみ) |
 
+`UiText` には `noWrap` という**独立したフラグ**がある (1 行で表示し、
+はみ出しはホストが横スクロールで処理する)。`Kind` は 1 択
+(normal / muted / monospace / error / warning …) なので、`Kind` に
+`noWrap` を足すと**重要度の色が消える**。軸が違うものはプロパティを分ける。
+Messages ペインは `body { overflow-x: auto }` を 1 つだけ持ち、行は
+`white-space: pre` で折り返さない (`#root` にスクロールを置くと
+最終行の下にバーが出て届かない)。
+
 **壊れたら切り離す**: `hierarchy.js` / `messageView.js` / `uiView.js` は
 `extension.js` の冒頭で `try { require(...) } catch` している。
 これは 1 つのペインの構文エラーで拡張全体が「failed to activate」になり、
