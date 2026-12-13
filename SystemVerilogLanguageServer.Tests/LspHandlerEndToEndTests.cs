@@ -342,22 +342,21 @@ public class LspHandlerEndToEndTests
     }
 
     /// <summary>
-    /// The hover signature must be a fenced code block in the extension's
-    /// hover grammar, and it must carry the parser's own label.
+    /// The hover signature must carry the parser's own label, coloured with
+    /// the palette the parser recorded.
     ///
     /// <para>
-    /// A hover cannot be coloured any other way: VS Code's markdown sanitizer
-    /// keeps only href/target/src/alt/title/for/name/role/tabindex/x-dispatch/
-    /// required/checked/placeholder/type/start/width/height/align, so a
-    /// <c>style</c> or <c>class</c> attribute is dropped and the only channel
-    /// is a fence tokenised by a TextMate grammar. Rendering the parser label
-    /// (not a re-worded description) is what makes the VS Code hover match the
-    /// editor's mouse-over hint - before this the block was the bare name, so
-    /// nothing in it could be coloured.
+    /// The label is rendered as inline HTML spans: VS Code's markdown
+    /// sanitizer keeps <c>color</c> / <c>background-color</c> (6-digit hex) and
+    /// drops every other CSS property, so a <c>style</c> attribute holding
+    /// only <c>color</c> survives while <c>class</c> does not. Rendering the
+    /// parser label (not a re-worded description) is what makes the VS Code
+    /// hover match the editor's mouse-over hint - before this the block was
+    /// the bare name, so nothing in it could be coloured.
     /// </para>
     /// </summary>
     [Fact]
-    public void Hover_SignatureIsAColouredFenceOfTheParserLabel()
+    public void Hover_SignatureIsTheParserLabelInColour()
     {
         InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
         LspHandler handler = new LspHandler(core);
@@ -379,22 +378,24 @@ public class LspHandlerEndToEndTests
 
         Assert.NotNull(hover);
         string value = hover!.Contents.Value;
-        // The fence language must be the one the extension contributes a
-        // grammar for; "systemverilog" would be tokenised by the editor
-        // grammar instead (or not at all), so the colours would drift.
-        Assert.Contains("```systemverilog-hover", value);
+        // The label is inline HTML: a coloured span carrying the palette hex
+        // the parser recorded. A fenced block would need a TextMate grammar to
+        // re-derive the colours from the text, and it cannot tell a net from a
+        // register - it is gone.
+        Assert.Contains("<span style=\"color:", value);
         // The label itself: type keyword, packed range, name.
-        Assert.Contains("logic", value);
-        Assert.Contains("[7:0]", value);
-        Assert.Contains("data_bus", value);
+        string plain = PlainText(value);
+        Assert.Contains("logic", plain);
+        Assert.Contains("[7:0]", plain);
+        Assert.Contains("data_bus", plain);
     }
 
     /// <summary>
-    /// A building block has no parser label, but its hover must still use the
-    /// same fence so it is coloured like every other hover.
+    /// A building block has no parser label, but its hover must still be
+    /// coloured like every other hover (the signature becomes one keyword run).
     /// </summary>
     [Fact]
-    public void Hover_BuildingBlock_UsesTheSameFence()
+    public void Hover_BuildingBlock_UsesTheSameRendering()
     {
         InMemorySystemVerilogCore core = new InMemorySystemVerilogCore();
         LspHandler handler = new LspHandler(core);
@@ -412,8 +413,8 @@ public class LspHandlerEndToEndTests
         }) as Hover;
 
         Assert.NotNull(hover);
-        Assert.Contains("```systemverilog-hover", hover!.Contents.Value);
-        Assert.Contains("module leaf", hover.Contents.Value);
+        Assert.Contains("<span style=\"color:", hover!.Contents.Value);
+        Assert.Contains("module leaf", PlainText(hover.Contents.Value));
     }
 
     /// <summary>
@@ -451,6 +452,19 @@ public class LspHandlerEndToEndTests
         Assert.NotNull(hover);
         Assert.Contains("@sync", hover!.Contents.Value);
     }
+
+    /// <summary>
+    /// The hover's visible text with the colour spans removed.
+    /// </summary>
+    /// <remarks>
+    /// The label is a run of <c>&lt;span style="color:...;"&gt;</c> elements, one
+    /// per parser run, so a phrase can be split across spans (the digits of a
+    /// packed range each carry their own colour). Asserting on the raw markup
+    /// would then depend on where the parser happened to break the runs;
+    /// stripping the tags asserts what the reader actually sees.
+    /// </remarks>
+    private static string PlainText(string html) =>
+        System.Text.RegularExpressions.Regex.Replace(html, "<[^>]*>", string.Empty);
 
     /// <summary>Converts a document offset into an LSP position.</summary>
     private static object PositionAt(string text, int index)
@@ -512,8 +526,8 @@ public class LspHandlerEndToEndTests
         Assert.Contains("\u25b2", value);                       // warning
         Assert.Contains("Implicit net declaration", value);
         Assert.Contains("unused", value);
-        // ...and the declaration label still follows.
-        Assert.Contains("```systemverilog-hover", value);
+        // ...and the declaration label still follows, in colour.
+        Assert.Contains("<span style=\"color:", value);
     }
 
     /// <summary>
@@ -567,7 +581,7 @@ public class LspHandlerEndToEndTests
         }) as Hover;
 
         Assert.NotNull(hover);
-        string value = hover!.Contents.Value;
+        string value = PlainText(hover!.Contents.Value);
         // The port's declaration, not the instance's: direction + width + name.
         Assert.Contains("AAA", value);
         Assert.Contains("input", value);

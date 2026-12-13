@@ -404,24 +404,24 @@ public class WebviewScriptTests
     }
 
     /// <summary>
-    /// Inline-coloured hovers must be marked trusted, and a fenced block must
-    /// not be.
+    /// Inline-coloured hovers must get <c>supportHtml</c>, and must NOT be
+    /// marked trusted.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// VS Code's markdown sanitizer strips <c>style</c>, so the inline colours
-    /// only appear when the markdown is trusted. Trust is a wider surface than a
-    /// fence - a hover label carries file content - so it must be applied to the
-    /// HTML form only, never to the plain fence.
+    /// VS Code's markdown sanitizer keeps <c>color</c> on a span but needs
+    /// <c>supportHtml</c> for the tag to render at all. Trust is a wider surface
+    /// - a hover label carries file content - and it is not needed: with valid
+    /// markup, <c>supportHtml</c> alone keeps the colours (measured).
     /// </para>
     /// <para>
-    /// The decision is keyed on the MARKUP the server sent, not on the setting:
-    /// the server chooses the form, and a client that trusted on the setting
-    /// alone would trust a fence whenever the server had not switched yet.
+    /// The decision is keyed on the MARKUP the server sent, not on a setting:
+    /// the server decides what it sends, and a client that flagged on a setting
+    /// alone could set <c>supportHtml</c> on plain markdown.
     /// </para>
     /// </remarks>
     [Fact]
-    public void Hover_MarksOnlyTheHtmlFormAsTrusted()
+    public void Hover_SetsSupportHtmlOnlyForTheHtmlForm()
     {
         string text = StripComments(ReadScript("extension.js"));
 
@@ -446,16 +446,13 @@ public class WebviewScriptTests
         Assert.Contains("md.supportHtml = true;", body);
 
         int guard = body.IndexOf("isHtmlHover", StringComparison.Ordinal);
-        Assert.True(guard >= 0, "trust must be conditional on the markup");
-        // isTrusted must stay FALSE: supportHtml alone keeps `color`, and
-        // trusting the markdown widens the surface for no benefit (a label
-        // carries file content). The line is present so the value is explicit.
-        // isTrusted must be TRUE as well. Measured: supportHtml = true with
-        // isTrusted = false rendered the text with no colour at all, so both
-        // flags are required for the inline colours to survive.
+        Assert.True(guard >= 0, "supportHtml must be conditional on the markup");
         // isTrusted must NOT be granted: with valid markup, supportHtml alone
         // renders the colours, and trusting the markdown would widen the surface
-        // for nothing (a hover label carries file content).
+        // for nothing (a hover label carries file content). Two earlier builds
+        // concluded the opposite - both had invalid markup (a semicolon-less
+        // `color`, a wrapping div, a raw carriage return), so the trust flag was
+        // never the cause.
         Assert.DoesNotContain("md.isTrusted = true", body);
     }
 

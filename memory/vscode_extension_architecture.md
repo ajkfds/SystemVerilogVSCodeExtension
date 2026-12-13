@@ -163,11 +163,14 @@ webview は別プロセスなので C# オブジェクトを渡せない。代�
 |---|---|---|
 | `package.json` のメニュー部分 | `HierarchyMenuCatalog` | `npm run generate-menu` |
 | `icons/<icon>-<badge>.svg` | `BadgeIconGenerator` | `npm run generate-icons` |
-| `syntaxes/systemverilog.tmLanguage.json` | `VerilogColorPalette` + `HoverGrammar` | `npm run generate-hover-grammar` |
 
-ホバーのコードブロックだけは TextMate 文法で色を付ける必要がある
-(VS Code の markdown サニタイザが `style` / `class` を落とすため)。
-その文法を C# のパレットから生成することで、エディタのマウスオーバー表示と色がずれない。
+**ホバー用の生成物は無い。** ホバーのラベルは **inline HTML**
+(`<span style="color:#RRGGBB;">` の連なり) で、色は parser が記録した
+palette index をそのまま使う。VS Code の markdown サニタイザは `color` /
+`background-color` (6 桁 hex) だけを残し、他のプロパティが 1 つでも混ざると
+`style` 属性ごと落とすので、C# 側は `color` のみを書く
+(microsoft/vscode#121497)。`supportHtml` はクライアントが markup を見て設定し、
+`isTrusted` は付けない。
 
 `npm run vsix` は生成 → サーバのバンドル → `--selftest` → パッケージ、の順に実行する。
 途中で止まるので、古い生成物を積んだ `.vsix` は作られない。

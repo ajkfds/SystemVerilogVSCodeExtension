@@ -134,8 +134,6 @@ npm run generate-menu     # または npm run check-menu
 | `--selftest` | 合成セッションを流して応答を出力 |
 | `--write-hierarchy-menu-manifest <package.json>` | メニュー部分とバッジアイコンを書き換える |
 | `--check-hierarchy-menu-manifest <package.json>` | 検証する (古ければ exit 1) |
-| `--write-hover-grammar <extension folder>` | ホバー用 TextMate 文法を書き換える |
-| `--check-hover-grammar <extension folder>` | 検証する |
 | `--hierarchy-menu-manifest` | マニフェストを JSON で出力 (診断用) |
 | `--settings <path>` | **wrapper 専用**: 使用する設定ファイル |
 | `--wrapper-tool-commands` | **wrapper 専用**: 追加したツール id → コマンドを JSON で出力 |

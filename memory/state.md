@@ -1,22 +1,18 @@
 # 現在の状態
 
-- 最終更新: **改行コードは LF に統一する規約を `.agents/overview.md` に追加**。
-  前回 `replace_in_file` が失敗した原因は CRLF / LF 混在だった（下の
-  「hover は inline HTML 一本」の注意書きを更新済み）。`core.autocrlf=false`
-  なので書いた改行がそのままコミットされる。確認は `git ls-files --eol <path>`。
-- 直前: **hover を inline HTML 一本にした（fence / TextMate grammar を廃止）**。
-  実装とビルドは完了、**テスト 4 件の期待値更新が残っている**。
-  詳細は下の「hover は inline HTML 一本 (作業中…)」。
-- 直前: **hover の inline HTML で色が出るようになった（実機確認）**。
-  真因は `style` に `white-space` / `font-family` を混ぜていたこと
-  （未対応プロパティがあると `style` ごと捨てられる）。`color` のみにし、
-  `supportHtml` をプロパティで設定、**`isTrusted` は false** にした。
-  詳細は下の「hover の色: inline HTML は color のみ…」。
-- 直前: **port popup の port 名に色を付けた**。popup の中身は
-  `Port.GetLabel()`（run に Keyword / Number / Net を持つ）だが、色は
-  fence + TextMate grammar がテキストから再導出するため、
+- 最終更新: **hover を inline HTML 一本にした（fence / TextMate grammar を廃止）**。
+  サーバ・クライアント・`package.json`・生成スクリプト・README まで一掃し、
+  テスト **457 件合格**、`dotnet build` 0 エラー。詳細は下の
+  「hover は inline HTML 一本 (完了)」と `memory/history/archive-02.md`。
+- 直前: **改行コードは LF に統一する規約を `.agents/overview.md` に追加**。
+  前回 `replace_in_file` が失敗した原因は CRLF / LF 混在だった。
+  `core.autocrlf=false` なので書いた改行がそのままコミットされる。
+  確認は `git ls-files --eol <path>`、修正は `tools/LineEndings`。
+- 直前: **port popup の port 名に色を付けた**（fence 時代の話）。
+  popup の中身は `Port.GetLabel()`（run に Keyword / Number / Net を持つ）だが、
+  fence + TextMate grammar はテキストから色を再導出するため
   **port 名だけ判別できず無色**だった。宣言形にマッチして末尾を capture する
-  `#port-label` を追加。詳細は下の「hover の色は grammar が持つ」。
+  `#port-label` を追加した（**現在は inline HTML なのでこの rule は無い**）。
 - 直前: **named port connection の `AAA` に hover すると port 宣言を出す**。
   `.AAA` はシンボルではないため要素表で解決できず null だった。
   `ModuleInstantiation.GetPopupElementAt(IndexReference)` を追加し、
@@ -149,106 +145,32 @@
   `Console.SetError(StringWriter)` で捕捉して `Assert.Fail` に載せると早い。
   また `IndexOf("f(")` は**宣言側**に当たるので、呼び出し位置は `LastIndexOf` で。
 
-### hover は inline HTML 一本 (作業中 — テストの期待値が残)
+### hover は inline HTML 一本 (完了)
 
-- **方針転換**: fence（TextMate grammar）を**廃止**し、inline HTML 一本にした。
-  grammar はテキストから色を再導出するので net / register を判別できず、
-  HTML は parser が記録した palette index をそのまま使えるため。
-- **削除済み**:
-  - `SystemVerilogCore/Documents/HoverGrammar.cs`
-  - `SystemVerilogLanguageServer.Tests/HoverGrammarTests.cs`
-  - `RtlEditorVscodeExtension/syntaxes/systemverilog.tmLanguage.json`
-  - `RtlEditorVscodeExtension/scripts/generate-hover-grammar.js`
-  - `LspServerOptions.HoverHtml` / `ReadHoverHtmlCapability` /
-    `capabilities.experimental.rtlHoverHtml`
-  - `LspManifestTools.RunHoverGrammar` と両 `Program.cs` の CLI 分岐
-  - `HintContentReader.ToLabelMarkdown`
-- **`HandleHover` は常に HTML**: `VerilogLabelHtml.ToHtml(...)` を無条件で使う。
-- **クライアント**: `systemverilogLsp.hoverHtml` 設定は**削除予定**（現状は残存）。
-  `isHtmlHover` は `<span style="color:` を探す。
-- **残作業（次回）**:
-  1. **テスト 4 件が失敗**（fence 前提のアサーション。実装は正しい）:
-     `Hover_BuildingBlock_UsesTheSameFence` /
-     `Hover_SignatureIsAColouredFenceOfTheParserLabel` /
-     `Hover_IncludesTheParserMessagesAtThePosition` /
-     `Hover_NamedPortConnection_DescribesThePort`
-     → `` ```systemverilog-hover `` を `<span style="color:` に置換する。
-  2. `ElementLabelReader` の `BuildLabelMarkdown` / `BuildSignatureMarkdown` /
-     `LabelLanguage` を削除（呼び出し元は無くなった）。
-  3. `package.json` の `hoverHtml` 設定・`grammars` / `languages` の
-     `systemverilog-hover` エントリ・`generate-hover-grammar` スクリプトを削除。
-  4. `RtlEditorVscodeExtension/README.md` の「Hover colours」節を書き直す。
+- **fence（TextMate grammar）を廃止**し、inline HTML 一本にした。grammar は
+  テキストから色を再導出するので **port 名の net / register / variable を判別できない**
+  （同じ語で、パーサが解決した結果でしか決まらない）。HTML は parser が記録した
+  palette index をそのまま使うので全 run が正確。
+- `HandleHover` は `VerilogLabelHtml.ToHtml(...)` を無条件で使う。
+  `HintContentReader.ToMarkdown(content, labelBlock)` だけ。`html` フラグは無い。
+- クライアントは `isHtmlHover` が `<span style="color:` を探し、
+  **`supportHtml` のみ**を設定する（`isTrusted` は付けない）。
+  `systemverilogLsp.hoverHtml` 設定・grammar エントリ・生成スクリプトは削除済み。
+- **色が出る条件**（実機で確定）: `style` には **`color` だけ**を書き、
+  **セミコロンで終える**。未対応プロパティを 1 つでも混ぜると `style` 属性ごと
+  捨てられる（真因はこれだった）。wrapper 要素は付けない。CR を残さない。
+  全 run を `WebUtility.HtmlEncode` する。
+- 詳細（削除したファイル一覧・試して撤回した案・port 色の実測表・デバッグ手順）は
+  **`memory/history/archive-02.md`**。
 - **注意**: `replace_in_file` が**複数行ブロックで失敗**する現象が頻発したが、
   原因は**ファイル内の CRLF / LF 混在**だった（ツールの不具合ではない）。
   改行は LF に統一する（`.agents/overview.md` の「改行コード規約」）。
-  1 行ずつなら通るのは、混在していても当該行が LF 側だったため。
-  それでも通らない時は `write_to_file` でファイル全体を書き直す。
-- 改行の確認は `git ls-files --eol <path>`（`w/lf` であること）。
+  確認は `git ls-files --eol <path>`（`w/lf` であること）、
+  修正は `dotnet run --project tools/LineEndings -- <file>`。
   このリポジトリは `core.autocrlf=false` なので、書いた改行がそのまま残る。
-
-### hover の色: inline HTML は `color` のみ・`supportHtml` はプロパティ (確定)
-
-- **結論: inline HTML で色が出る**（実機で確認）。条件は次のとおり。
-  1. **`style` には `color` / `background-color`（6桁hex）だけを書く**。
-     `font-family` / `white-space` などを混ぜると **`style` 属性ごと捨てられる**。
-     これが「色が出ない」の真因だった（`white-space:pre` を wrapper に付けていた）。
-     根拠: microsoft/vscode#121497（`color`/`background-color` は対応、
-     他のプロパティの拡張を要望している issue）。
-  2. **`supportHtml` はプロパティ**。コンストラクタの第2引数は
-     `supportThemeIcons`（codicon 用）で**別物**。
-     `new MarkdownString(body, true)` では `supportHtml` は false のまま。
-  3. **`isTrusted` は不要**（実測・最終）。markup が正しければ
-     `supportHtml = true` だけで色が出る。trust を外せるので露出は増えない。
-
-
-     ラベルにはファイル内容（信号名・コメント）が入るため、
-     **全 run を `WebUtility.HtmlEncode` する**のが前提条件
-     （`Hover_HtmlForm_EncodesFileContent` で固定）。
-- **ラッパー要素を付けない**。色付き span だけを並べる。
-  `div` で包むと色が出なかった（実測）。`RootTag` / `RootStyle` は削除。
-- **`style` の値はセミコロンで終える**（`color:#569CD6;`）。
-  issue の動作例がこの形で、セミコロン無しでは色が出なかった（実測）。
-- **CR を残さない**。`Net.AppendLabel` が末尾に CRLF を付けるため、
-  HTML の直後に生の CR が入る。**markdown 中の生 CR でブロックが
-  リテラル扱いになり、span の色が消える**（実測）。生成後に
-  `\r\n` → `\n`、`\r` → `\n` へ正規化し、末尾の改行を落とす。
-  テスト: `Hover_HtmlForm_HasNoCarriageReturns`。
-- **検出は markup で行う**: `isHtmlHover` は `<span style="color:` を探す
-  （wrapper の `div style=` はもう出ない）。
-- **デバッグの勘所**:
-  - client に `HOVER_IMPL_VERSION` を入れて `provideHover <ver> @ line:col` を
-    ログに出す。出ない/古い版なら**そのコードが動いていない**。
-  - `hover markdown: supportHtml=... isTrusted=... html=...` を出す。
-    `supportHtml=false` なら設定方法の誤り。
-  - **`server binary:` の行は「起動した」意味ではない**。ツールコマンド
-    問い合わせ用に計算しただけ。実際の起動は
-    `debug server: <path> (<日時>)`、外部接続は
-    `debug transport: connecting to 127.0.0.1:9250 (server is not spawned)`。
-    後者なら**別プロセスが応答している**（Visual Studio が 9250 で起動した等）。
-- **F5 の落とし穴**: `launch.json` の `program` が `bin/Debug` を直指ししていると、
-  `resolveDebugServerCommand` の変更は効かない。`obj/tmpbuild` に揃えた
-  （`tasks.json` の `build-server` も同じ出力先）。`bin/Debug` は起動中の
-  サーバがロックするので、ロック時は `obj/tmpbuild` が新しい。
-
-### hover の色は 2 形式: fence と inline HTML (旧)
-
-- **2 つの描画形式を持つ**。どちらを送るかは **client が initialize で宣言**する:
-  | 形式 | 色の出どころ | 正確さ | 信頼 |
-  |---|---|---|---|
-  | **fence**（`systemverilog-hover`） | TextMate grammar が**テキストから再導出** | テキストで判別できる色のみ | 不要 |
-  | **inline HTML** | C# が **palette index をそのまま** `style` に埋める | **全 run が正確** | 不要（`supportHtml` のみ） |
-- **既定は HTML**（`systemverilogLsp.hoverHtml`、default `true`）。fence は
-  `false` で残る。
-- **経路**:
-  - client → `initialize` の `capabilities.experimental.rtlHoverHtml`
-    （`experimental` は vendor 拡張の標準の置き場。古い server は無視する）
-  - server: `LspHandler.ReadHoverHtmlCapability` → `LspServerOptions.HoverHtml`
-  - `HandleHover` が `VerilogLabelHtml.ToHtml` / `BuildLabelMarkdown` を選ぶ
-  - client: `isHtmlHover(body)` が `<div style="` を見て
-    **`supportHtml = true`** を設定（`isTrusted` は付けない）
-- **判定は設定ではなく MARKUP で行う**。server が形式を決めるので、
-  設定だけ見て trust すると「server がまだ fence なのに trusted」になる。
-- **`isTrusted` のリスクと対処**:
+- テスト: span は run ごとに切れるので、`[7:0]` のような語を比べるときは
+  `LspHandlerEndToEndTests.PlainText(...)`（タグ除去）を通す。
+- **`isTrusted` のリスクと対処**（付けない判断の根拠）:
   - 危険の本体は **LSP の乗っ取りではなく「開いたファイルの内容」**。
     ラベルには信号名・コメントが入る（`Port.cs` / `Net.cs`）ので、
     細工した `.sv` を開いて hover するだけで成立する。
@@ -257,85 +179,9 @@
     `style` の値は palette 由来の固定文字列でユーザー入力ではない。
   - テスト: `Hover_HtmlForm_EncodesFileContent`（`<img onerror>` / `&` / `"` / `'`）。
 - **テスト**:
-  - `Hover_FormFollowsHoverHtmlOption`（両形式）
-  - `Hover_HtmlForm_ColoursThePortNameFromThePalette`（`#569CD6` / `#FFC8C8`）
-  - `HoverHtml_IsDetectedFromTheMarkupOnly`（fence を trust しない）
-  - `WebviewScriptTests.Hover_MarksOnlyTheHtmlFormAsTrusted`
-- **未対応**: HTML 形式にすると **grammar は不要**になるが、`false` 用に残して
-  ある。HTML 一本にするなら `HoverGrammar.cs` / `syntaxes/*.json` /
-  `HoverGrammarTests` を削除できる（保守はむしろ軽くなる）。
-
-### hover の色は grammar が持つ (確定)
-
-- **色の経路**: parser の `VerilogLabel` は **palette index の run 列**を持つが、
-  その index は**そのままホストへ送れない**（VS Code の markdown sanitizer が
-  `style` / `class` を落とす）。よって label を
-  **`systemverilog-hover` の fenced code block** として送り、
-  **TextMate grammar** がテキストから色を再導出する。
-  - 実装: `Documents/HoverGrammar.cs` → `syntaxes/systemverilog.tmLanguage.json`
-    （生成物。`--write-hover-grammar` で再生成、`HoverGrammarTests` が
-    「生成物が generator と一致するか」を固定）。
-- **テキストで判別できるものは既存 rule で塗れていた**: `input` /
-  `output`（`keyword.operator.direction`）、`logic` / `reg`（`support.type`）、
-  数値（`constant.numeric`）。
-- **判別できないものが 1 つあった: port 名**。`AAA` が net / register /
-  variable のどれかで色が変わるが、**テキストからは決まらない**。
-  **位置**（宣言の末尾の識別子）でしか決まらないので、
-  宣言の形にマッチして**末尾を capture する** rule を足した:
-  ```
-  #port-label: \b(input|output|inout|ref)\b([^\n]*?)\b([A-Za-z_][A-Za-z0-9_$]*)\b(\s*(?://.*)?)$
-    capture 1 -> keyword.operator.direction.systemverilog
-    capture 3 -> variable.other.port.systemverilog  (palette: Net)
-  ```
-  `#keywords` より**前**に置く（TextMate は最初にマッチした rule で止まるため、
-  後ろだと direction 側の generic 一致に負ける）。
-- **注意**: この rule は `logic [7:0] BBB` のような**方向の無い宣言には
-  マッチしない**（テストで固定）。port 名の色は palette の `Net` 固定。
-- **【訂正】「register / variable の区別はテキストでは不可能」は誤り**。
-  実測すると **C# のラベル本文が既に種類を書き分けていた**:
-  | port | ラベル本文 | port 名の run 色 |
-  |---|---|---|
-  | `input logic [7:0] AAA` | `input [7:0] AAA` | Net |
-  | `input reg [7:0] BBB` | `input [7:0] BBB` | **Net**（`reg` が本文に出ない） |
-  | `output reg [3:0] CCC` | `output reg [3:0] CCC` | **Register** |
-  | `output logic [3:0] DDD` | `output [3:0] DDD` | （run 無し＝Normal） |
-  | `inout wire [1:0] EEE` | `inout [1:0] EEE` | Net |
-  **`reg ` は `DataObject is Reg` の時だけ本文に出る**ので、
-  「`reg` を含む ⇒ 名前は Register、含まない ⇒ Net」で**判別できる**。
-  つまり grammar の capture を 2 本に分ければ `Register` も再現できる。
-  ただし **`output logic` は run が無く Normal** という別の穴がある
-  （`DataObject` が Net でも Reg でもない）。ここは C# 側の判断が要る。
-- **【重要な訂正】`isTrusted` / `supportHtml` では `style` は通らない**。
-  一度「`isTrusted` なら sanitizer が緩むので inline `style` で色が出せる」と
-  判断し、HTML 形式（`VerilogLabelHtml` + `systemverilogLsp.hoverHtml`）を
-  実装したが、**実機で色が出なかった**。
-  `RtlEditorVscodeExtension/README.md` が最初から
-  「sanitizer の許可属性に `style` / `class` は無い」と書いており、
-  **`isTrusted` はその許可リストを変えない**。
-  結果、HTML 形式は `style` が剥がされて**平文**になり、
-  以前 fence で出ていた色（`input` の青など）まで失う**退行**になった。
-  → **既定を fence に戻した**（`systemverilogLsp.hoverHtml` の既定 `false`）。
-  HTML 形式はコードとテストだけ残してある（VS Code の仕様が変わった時の
-  再評価用。サーバ側の描画・エスケープはテストで固定）。
-- **結論: 色は fence + C# 生成 grammar のまま**。palette index を
-  そのまま送る手段は現状の VS Code には無い。
-- **reg port の色を追加**（`Port.GetLabel` が `reg ` を書くので本文で判別できる）:
-  - `#port-label` に **2 本目**の rule を追加（`\b(direction)\b\s*reg\b...`）。
-  - **順序が重要**: TextMate は最初にマッチした rule で止まるので、
-    **`reg` 版を先**に置く。逆にすると一般 rule が奪い、
-    すべての reg port が Net 色になった（実測で確認）。
-  - scope は `variable.other.port-register.systemverilog` → palette `Register`。
-  - テスト: `HoverGrammarTests.PortLabel_RegisterVariantWinsTheMatch`
-    （rule 順を含めて固定。`PortLabel_PatternMatchesDeclarationLabelsOnly` は
-    一般 rule を見るので**末尾**の rule を参照するよう修正）。
-- **`output logic` が無色**の件は未対応（`Port.GetLabel` が run を付けない）。
-  必要なら `Port.GetLabel` 側で `Net` を付ける。
-- テスト: `HoverGrammarTests.PortLabel_ColoursThePortName` /
-  `PortLabel_PatternMatchesDeclarationLabelsOnly`（rule を外すと 2 件とも落ちる）。
-- **grammar を変えたら必ず再生成**:
-  `dotnet SystemVerilogLanguageServer.dll --write-hover-grammar <extension folder>`
-  （忘れると `CommittedGrammar_IsUpToDate` が落ちる）。実機では VS Code の
-  window reload が必要。
+  - `Hover_LabelIsInlineHtml` / `Hover_HtmlForm_ColoursThePortNameFromThePalette`
+    （`#569CD6` / `#FFC8C8`）/ `HoverHtml_IsDetectedFromTheMarkupOnly`
+  - `WebviewScriptTests.Hover_SetsSupportHtmlOnlyForTheHtmlForm`
 
 ### named port connection の port 宣言 popup (確定)
 
@@ -359,15 +205,9 @@
 - **popup の中身は `Port.GetLabel()`**（実測で run を確認）:
   `input ` = Keyword / `7`,`0` = Number / `AAA` = Net。run の色が
   そのまま**元データ**で、ホストはそれを描くだけ。
-- **色は fence + TextMate grammar 経由**（VS Code の markdown sanitizer が
-  `style` / `class` を落とすため、run の palette index を直接は送れない）。
-  そのため grammar が**テキストから色を再導出**する。
-  direction (`input`) と幅 (`[7:0]`) はテキストで判別できるが、
-  **port 名 (`AAA`) は判別できない**（net / register / variable のどれかで
-  色が変わる）。**位置**でしか決まらないので、宣言の形にマッチして
-  **末尾の識別子を capture で塗る** rule を追加した（`#port-label`）。
-  これが無いと **port 名だけ色が付かなかった**。
-- 詳細は下の「hover の色は grammar が持つ」。
+- **色は inline HTML**（`VerilogLabelHtml.ToHtml`）で、run の palette index を
+  そのまま `style` に埋める。fence 時代は port 名だけ判別できず
+  `#port-label` という grammar rule で補っていたが、HTML 一本にして不要になった。
 - **`BBB` 側は奪わない**: port 参照の範囲は**port 識別子だけ**なので、
   接続式は従来どおり自分の宣言（`bit width: 4`）に解決される。テストで固定。
 - テスト: `Hover_NamedPortConnection_DescribesThePort`（`ParsedDocument.cs` の

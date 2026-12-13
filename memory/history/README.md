@@ -9,6 +9,7 @@
 | ファイル | 内容 |
 |---|---|
 | `archive-01.md` | SystemVerilog 名前空間を workspace (project) ごとに分離 |
+| `archive-02.md` | hover を inline HTML 一本にするまで（fence / TextMate grammar の廃止） |
 
 ## 運用
 

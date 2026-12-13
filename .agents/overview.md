@@ -156,6 +156,12 @@ git add SystemVerilogCore && git commit -m "..."
   保存しても CRLF にしないこと（LF を明示する）。
 - 既存ファイルを全面書き換えする時も LF のまま維持する。CRLF を検出したら
   そのファイルの修正と一緒に LF へ揃えてよい（混在のまま放置しない）。
+- 確認と修正は `tools/LineEndings`:
+  ```bash
+  dotnet run --project tools/LineEndings -- <file> [<file> ...]
+  ```
+  対象ファイルの CRLF / 単独 CR を LF に直し、何行直したかを出力する
+  （`git ls-files --eol <path>` が `w/lf` なら既に LF）。
 
 ## build方法
 
