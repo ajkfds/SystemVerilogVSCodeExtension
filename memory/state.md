@@ -1,6 +1,14 @@
 # 現在の状態
 
-- 最終更新: **最小ファイル open モードを追加**（`systemverilogLsp.minimalFileOpen`、
+- 最終更新: **Hierarchy クリック時の子ノード表示を高速化（2 段階パース）**。
+  クリック（`rtl/reparse`）が **① 1 つ下のレベルをその場で parse して push** し、
+  その後に **② 全要素（末端まで）の背景パース** を走らせる。① が要求スレッドで
+  走るので、クライアントの `rtl/hierarchy` は **② の後ろに並ばない**。
+  ② は毎リクエストで **降りる**（`BeginForegroundHierarchy`）ので、
+  **不公平なツリーセマフォを取り直さない**。新しいクリックは ② を **parse の
+  途中で** キャンセルする（`CurrentWalkToken` は AsyncLocal）。テスト **472 件合格**、
+  `dotnet build` 0 エラー。詳細は下の「Hierarchy クリックは 2 段階 (確定)」。
+- 直前: **最小ファイル open モードを追加**（`systemverilogLsp.minimalFileOpen`、
   既定 OFF）。RTL Hierarchy で別ファイルを開くと**前のエディタを閉じる**ので
   tab が溜まらない。閉じるのは **VS Code 側だけ**で、`didClose` を送らないため
   **LSP のキャッシュ・診断・階層の子は維持**される。未保存のファイルは閉じない。
@@ -640,6 +648,54 @@
   - `TheArgumentHint_IsRequestedOnCaretMove`（旧 `SignatureHelp_IsReRequestedOnCaretMove`）。
   - `Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal` は
     **最初の段落**だけを見るよう変更（2 段落目が引数 hint になったため）。
+
+### Hierarchy クリックは 2 段階 (確定)
+
+- **症状**: RTL Hierarchy で Module / Module Instance をクリックすると、
+  **wait マークが長く出てから**子要素が出る。
+- **原因は量ではなく順序**。クリックの `rtl/reparse` は 1 レベルだけ parse し、
+  その後 `StartHierarchyWalk` が **クリックしたノードから深さ優先**で全要素を
+  parse していた。`PresentationChanged` の push でクライアントは
+  `rtl/hierarchy` を投げるが、**その応答は「無関係な深いモジュール」の parse の
+  後ろに並ぶ**。加えて `GetTreeNodeChildren` の
+  `_hierarchyUpdateSemaphore`（process 全体で 1 本）は **公平ではない**ので、
+  1 instance ごとに要求し続ける walk が **クライアントの 1 回の要求に勝ち続ける**。
+- **修正は 2 段階 + 優先度**:
+  1. **Phase 1（クリックの要求スレッド）**: `HandleReparse` が
+     `MaterializeHierarchyLevel` を **その場で** 呼び、クリックした 1 レベルを
+     parse して push する。**応答を返す前に**子が存在する。
+  2. **Phase 2（背景）**: `StartHierarchyWalk` が **その下だけ** 深さ優先で埋める。
+- **Phase 1 に渡す file は「チェーンの基点」**（`walkRoot.Uri` = `parentUri`）。
+  クリックで再 parse した `file`（instantiate 先の module の source）とは
+  **別の文書**。取り違えるとチェーンが解決できず**何も materialise しない**
+  （テストで固定済み）。
+- **Phase 2 は毎リクエストで降りる**: `BeginForegroundHierarchy` /
+  `EndForegroundHierarchy` を `HandleHierarchy` が張り、walk は
+  `WaitForForegroundHierarchy` で **instance parse の直前**に待つ。
+  **片方向の優先度**（walk だけが譲る / 要求は walk を待たない）。
+  待ちは 200ms 刻みで token を見るので、キャンセルにも即応する。
+- **キャンセルは parse の中まで届く**（`CurrentWalkToken`）。walk の token を
+  **AsyncLocal** に載せ、`ParseSystemVerilog` / `ParseInstanceNode` の既定 token に
+  する。**フィールドにしてはいけない**: 前景の parse（クリック自身・expand）が
+  walk の token を引き継ぎ、**今まさに待っている parse が中断される**。
+  AsyncLocal は walk のタスクにしか流れない。
+- **`EnsureBuilt` はキャンセルで `_built` を戻す**。`BuildSymbols` はテーブルを
+  in-place で埋めるので、途中で止まると **空のテーブル + `_built = true`** が残り、
+  以降の読み手が「parse 済みで何も無い」と誤認する。`OperationCanceledException`
+  を捕まえて `_built = false` にしてから rethrow する。
+- **`GetTreeNodeChildren` は `OperationCanceledException` を握りつぶさない**
+  （他の例外は従来どおりログして空リスト）。握りつぶすと walk が半端なレベルで
+  先へ進んでしまう。
+- **設定**: `server.backgroundHierarchyWalk`（wrapper の `wrapper.settings.yaml`、
+  既定 true）。Phase 1 は**設定にしない**（クリックしたレベルそのものなので、
+  切ると「壊れる」）。切ってよいのは**投機的な Phase 2 だけ**。
+- テスト: `HierarchyWalkPhasesTests`
+  - `Reparse_MaterialisesTheClickedLevelBeforeTheWalk`（`rtl/hierarchy` を
+    **一度も呼ばずに** item tree を見る。呼ぶと listing 自身がレベルを作って
+    しまい 2 つの設計を区別できない。walk OFF で他が埋める余地を消す）
+  - `HierarchyRequest_IsMarkedForegroundForTheWalk`（walk が park すること）
+  - `CancellingAWalk_StopsItInsideTheParse`（walk の context だけが token を見る）
+  - `TheWalk_StillFillsInTheLevelsBelowTheClick`（Phase 2 を落としていないこと）
 
 ### 最小ファイル open モード (確定)
 
