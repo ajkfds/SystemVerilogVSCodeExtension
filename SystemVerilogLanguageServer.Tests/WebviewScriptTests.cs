@@ -96,6 +96,38 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// A text run's <c>tone</c> must be painted from the palette the SERVER
+    /// ships, not from a copy inside the webview.
+    /// </summary>
+    /// <remarks>
+    /// The webview cannot read <c>editor.semanticTokenColorCustomizations</c>, so
+    /// the tone table travels with the form (<c>rtl/ui/open</c>'s
+    /// <c>tones</c>). Keeping the colours server-side is the point: a hard-coded
+    /// palette here would recolour the editor without recolouring the form the
+    /// first time the palette changed.
+    /// </remarks>
+    [Fact]
+    public void Renderer_PaintsTheToneFromTheServerTable()
+    {
+        string text = StripComments(ReadScript("uiRenderer.js"));
+
+        // The table is embedded with the page and merged on re-render (the
+        // Messages pane posts new trees without reloading).
+        Assert.Contains("TONE_TABLE", text);
+        Assert.Contains("options.tones", text);
+        Assert.Contains("mergeTones", text);
+
+        // ...and a run's tone is applied as a colour from that table.
+        Assert.Contains("applyTone", text);
+        Assert.Contains("node.tone", text);
+
+        // No literal palette in the client: a hex colour here would be the
+        // second copy this design exists to avoid.
+        Assert.DoesNotContain("#569CD6", text);
+        Assert.DoesNotContain("#FFC8C8", text);
+    }
+
+    /// <summary>
     /// The renderer's vocabulary must match <see cref="SystemVerilogCore.Ui"/>:
     /// a node type the client does not know renders as nothing, so a mismatch
     /// silently empties the form.

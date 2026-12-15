@@ -1,6 +1,13 @@
 # 現在の状態
 
-- 最終更新: **Hierarchy クリック時の子ノード表示を高速化（2 段階パース）**。
+- 最終更新: **Snippet のフォーム行をパーサの色付きラベルで描けるようにした**。
+  `UiText.Tone`（= `VerilogColorType` を再利用）を追加し、
+  `VerilogLabelUi.ToUi()` が `VerilogLabel` を **run ごとの `UiText` の横並び
+  `UiStack`** に射影する。新しいノード型は増やしていない。port 行が
+  `input [7:0] DATA_I` を editor の hover と同じ色で出す。色は **サーバが
+  送る表**（`rtl/theme` / `rtl/ui/open` の `tones`）から引く。テスト **481 件合格**、
+  `dotnet build` 0 エラー。詳細は下の「フォーム行はパーサのラベルで色付け (確定)」。
+- 直前: **Hierarchy クリック時の子ノード表示を高速化（2 段階パース）**。
   クリック（`rtl/reparse`）が **① 1 つ下のレベルをその場で parse して push** し、
   その後に **② 全要素（末端まで）の背景パース** を走らせる。① が要求スレッドで
   走るので、クライアントの `rtl/hierarchy` は **② の後ろに並ばない**。
@@ -648,6 +655,60 @@
   - `TheArgumentHint_IsRequestedOnCaretMove`（旧 `SignatureHelp_IsReRequestedOnCaretMove`）。
   - `Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal` は
     **最初の段落**だけを見るよう変更（2 段落目が引数 hint になったため）。
+
+### フォーム行はパーサのラベルで色付け (確定)
+
+- **目的**: Snippet のフォームをリッチにしたい。ただし**判断・知識は C# 側**に
+  置いたまま（設計方針）。
+- **調査結果**: `UiText` は **1 本の文字列**なので、`VerilogLabel` の run 境界と
+  色を**そのままは運べない**。`UiTextKind` は重要度の 6 択（normal / muted /
+  monospace / error / success / warning）で、`Keyword` / `Net` / `Register` を
+  表現できない。renderer は `textContent` のみ（`innerHTML` 禁止がテストで固定）
+  なので、HTML を `Text` に埋める案も不可。
+- **採った形: 新しいノード型を作らず、`UiStack`（横・`Gap=0`）に run ごとの
+  `UiText` を並べる**。renderer は既に stack と text を描けるので、**ホスト側の
+  変更は「tone を塗る」1 点だけ**。`richText` ノードを足すと全ホストが第 2 の
+  テキスト語彙を実装することになる。
+- **`UiText.Tone` は `VerilogColorType` を再利用**（`Ui` 独自 enum を作らない）。
+  `VerilogLabelRun.ColorType` が既にその型なので、**対応表が 1 つも要らない**。
+  UI 側に写すと palette slot を足した時に 2 つが食い違う。
+  - `Kind` とは**別の軸**（`NoWrap` と同じ理由）。`Kind` に混ぜると
+    重要度の色が消える。
+  - 直列化は **camelCase の名前**（`[JsonConverter(typeof(CamelCaseEnumConverter<...>))]`）。
+    数値だと enum の順序にクライアントが縛られる（palette は並べ替え禁止）。
+    `HighLightedComment` → `highLightedComment`（内側の大文字は残る。名前から
+    機械的に作るので綴り表を持たない）。
+- **変換は `SystemVerilogCore.Ui.VerilogLabelUi.ToUi(label, kind, idPrefix)`**
+  1 箇所。run 1 個なら `UiStack` を挟まず `UiText` をそのまま返す。
+  全 run に `NoWrap` を立てる（run 間で折り返すと色片が別行に落ちる）。
+  `ToPlainText` は `CreateString()` に委譲（hover とフォームが食い違わない）。
+- **色はサーバが送る**: `LspHandler.BuildToneTable()` が
+  `VerilogColorPalette.All` を回して `tone名 → #RRGGBB` を作り、
+  `rtl/theme` の `tones` と **`rtl/ui/open` / `rtl/ui/event` の `tones`** に載せる。
+  webview は `editor.semanticTokenColorCustomizations` を**読めない**ので、
+  クライアントに palette を持たせると「editor は変わるがフォームは変わらない」
+  になる。webview は**ページに焼き込む**（`TONE_TABLE`）ので往復が増えない。
+  Messages ペインは `tree: null` でページを作り後から `postMessage` するので、
+  `mergeTones` で **render ごとに表を混ぜる**。
+- **配線**: `UiSelectionRow.RichLabel`（`UiNode?`）を追加。`RenderRow` が
+  `null` のときだけ使う（`RenderRow` は行の文言を丸ごと差し替える契約なので
+  奪わない）。装飾（`→ candidate` / `(kept as written)` / `+N`）は
+  `BuildRowSuffix` 1 箇所で作り、**plain 行は連結・色付き行は muted run で追加**。
+  装飾に tone は付けない（フォーム自身の声であってパーサの知識ではない）。
+- **`Id` / `State` は init 専用**なので、行のノードを**後から書き換えない**。
+  `AppendToLabel(label, suffix, id, state)` が**組み直す**（呼び出し元の label は
+  毎回の再構築で再利用されるので、破壊してはいけない）。
+- 使っている場所: `SnippetFormBuilder`（Fill Port Connections）と
+  `AutoConnectBuilder` → `AutoConnectPort.RichLabel` → `AutoConnectFormController`。
+  どちらも `port.GetLabel()`（editor の hover と同じラベル）から作る。
+- テスト: `UiLabelTests`（8 件。run 分割 / port 名の tone / 単一 run /
+  `NoWrap` / 空 / plain 一致 / 直列化 / 表のキー一致）と
+  `WebviewScriptTests.Renderer_PaintsTheToneFromTheServerTable`
+  （`TONE_TABLE` / `applyTone` / `node.tone` があり、クライアントに
+  **hex 直書きが無い**こと）。
+- **残り（未着手）**: `.port(value) → candidate` の**値と候補**の色分け
+  （`RenderRow` を `UiNode` 返しにする）、アイコン（`VerilogLabel` は
+  `AppendIconImage` が no-op で持てない）。
 
 ### Hierarchy クリックは 2 段階 (確定)
 
