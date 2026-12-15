@@ -1,6 +1,14 @@
 # 現在の状態
 
-- 最終更新: **Snippet のフォーム行をパーサの色付きラベルで描けるようにした**。
+- 最終更新: **`SystemVerilogCore.Ui` に保持型の UI フレームワークを追加**
+  （`UiForm` / `UiItem` / `UiLabel` / `UiButtonItem` / `UiPanel` / `UiSeparator`）。
+  `UiForm.Contents` に item を足すと UI になり、item の `Clicked` / `KeyPressed`
+  が挙動になる。**`UiNode` は不変の wire 契約のまま**（フレームワークは
+  その上に載り、4 種類しか emit しない）。id 文字列の解析
+  （`StartsWith("select:")` / `int.TryParse` / `LastIndexOf(':')`）が消えた。
+  最初の移行先は `MessageListController`。テスト **502 件合格**、
+  `dotnet build` 0 エラー。詳細は下の「UI フレームワークは保持型 + wire 型の 2 層」。
+- 直前: **Snippet のフォーム行をパーサの色付きラベルで描けるようにした**。
   `UiText.Tone`（= `VerilogColorType` を再利用）を追加し、
   `VerilogLabelUi.ToUi()` が `VerilogLabel` を **run ごとの `UiText` の横並び
   `UiStack`** に射影する。新しいノード型は増やしていない。port 行が
@@ -656,6 +664,62 @@
   - `TheArgumentHint_IsRequestedOnCaretMove`（旧 `SignatureHelp_IsReRequestedOnCaretMove`）。
   - `Hover_NamedPortConnection_ExpressionStillResolvesToItsOwnSignal` は
     **最初の段落**だけを見るよう変更（2 段落目が引数 hint になったため）。
+
+### UI フレームワークは保持型 + wire 型の 2 層 (確定)
+
+- **目的**: Snippet の UI を Native の UI framework に近い書き味にする。ただし
+  **判断・知識は C# 側**（設計方針）。`UiForm.Contents` に `UiItem` を足すと UI が
+  でき、item のイベントハンドラが挙動になる。
+- **層は 2 つ。混ぜない（核心）**:
+  ```
+  UiForm / UiItem  ← 可変・保持型・イベントあり（C# の書き味）
+        │ Build()
+        ▼
+  UiNode           ← 不変・既存・JSON になる（クライアントが描く）
+  ```
+  - **`UiNode` は絶対に可変にしない**。`init` 専用なのは「シリアライザの下で
+    ツリーが変わると壊れる」から。ここを可変にすると wire 契約が壊れる。
+  - **新しいノード型を足さない**。`UiItem` は stack / text / button / divider の
+    4 種類しか emit しない（`UiFormTests.OnlyTheExistingNodeTypesAreEmitted`）。
+    widget を増やすのは両側の変更なので、この層は**構築 API** であって語彙拡張ではない。
+  - **`UiForm` は `UiNode` を継承しない**。ノードではなくノードを**作る**もの。
+- **`UiForm` は `IUiController` を実装する**。これが「プロトコルを変えない
+  リファクタ」である理由: `rtl/ui/open` / `rtl/ui/event` の JSON も、
+  `uiRenderer.js` も、`LspHandler.Ui.cs` も無傷。
+- **イベントは id 文字列を解析しない**。`UiItem.Clicked` は `Action<UiEvent>`
+  （**イベントを渡す**ので `value` などの payload も使える）、`KeyPressed` は
+  `Action<UiKeyEvent>`。ハンドラは必要なデータを閉じ込めるので、
+  `"accept:3"` を割って `int.TryParse` する必要がない。
+- **id はフレームワークが採番**。`UiItem.Id` を書かなければ `n<N>` が振られ、
+  **item の生存中は変わらない**（位置ベースだと兄弟の挿入で別 item を指す）。
+  カウンタは static なので 2 つのフォームが同じ id を作らない（古いパネルの
+  イベントが新しいフォームの item に当たらない）。明示 `Id` は優先（テストが
+  `Id == "sev:0"` を見ているので必須）。
+- **キーボードは focus + bubbling**。`UiForm.Focused` の item → その祖先 →
+  `UiForm.KeyDown` の順。`UiKeyEvent.Handled` を立てた所で止まる。
+  focus の移動順は**描画順**（`Focusables()`）なので、レイアウトと別に順序を
+  宣言しなくてよい。`MoveFocus` は両端でクランプ（wrap すると「押しっぱなしで
+  端まで」が先頭に飛ぶ）。
+- **再描画は毎回全体**。wire が毎回ツリー全体を運ぶので diff しても送信量は
+  変わらない。`Handle` は**必ず `Build()` し直す**（ハンドラが状態を変えるので、
+  dispatch 中に form が作ったツリーは**クリック前の状態**）。
+- **`Handle` は dispatch 済みの form を使う**（`rendered` を保持）。作り直すと
+  diagnostics をもう一度 collect することになり、ハンドラを「誰も見ていない
+  item」から探すことになる。
+- **例外は握りつぶす**。ハンドラが投げてもフォームは現状のツリーを返す
+  （サーバを落とさせない）。
+- 移行: **`MessageListController` 完了**。`BuildForm()` が item を組み、
+  scope ボタンと行が `Clicked` を閉じ込める。`Handle` から
+  `StartsWith("scope:")` / `RowPrefix` / `int.TryParse` が消えた。
+  行のクリックは**自分の entry を閉じ込めて** `LastActions` に reveal を積む
+  （`Action` は戻り値を返せないため）。
+- **残り**: `UiSelectionFormController`（テストが最も厚いので最後）、
+  `NodePropertyFormBuilder`（`UiSelectionForm` のままで可）。
+  `VerilogLabelUi.ToUi` は `UiLabel.SetLabel` に吸収できるが未着手。
+- テスト: `UiFormTests`（18 件。順序 / 入れ子 / 不可視 / 語彙 / wire 形 /
+  id 安定性 / id 一意性 / 明示 id / クリック / payload / 無ハンドラ /
+  例外封じ込め / focus 移動とクランプ / bubbling と Handled / focus 無し /
+  クリックで focus / close 2 経路）。
 
 ### フォーム行はパーサのラベルで色付け (確定)
 
