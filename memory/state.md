@@ -4,8 +4,9 @@
   `UiText.Tone`（= `VerilogColorType` を再利用）を追加し、
   `VerilogLabelUi.ToUi()` が `VerilogLabel` を **run ごとの `UiText` の横並び
   `UiStack`** に射影する。新しいノード型は増やしていない。port 行が
-  `input [7:0] DATA_I` を editor の hover と同じ色で出す。色は **サーバが
-  送る表**（`rtl/theme` / `rtl/ui/open` の `tones`）から引く。テスト **481 件合格**、
+  `input [7:0] DATA_I ( aa ) → bb` を editor と同じ色で出す（**値と候補も
+  色付き**、`UiSelectionRow.ValueTone`）。色は **サーバが送る表**
+  （`rtl/theme` / `rtl/ui/open` の `tones`）から引く。テスト **484 件合格**、
   `dotnet build` 0 エラー。詳細は下の「フォーム行はパーサのラベルで色付け (確定)」。
 - 直前: **Hierarchy クリック時の子ノード表示を高速化（2 段階パース）**。
   クリック（`rtl/reparse`）が **① 1 つ下のレベルをその場で parse して push** し、
@@ -690,25 +691,38 @@
   になる。webview は**ページに焼き込む**（`TONE_TABLE`）ので往復が増えない。
   Messages ペインは `tree: null` でページを作り後から `postMessage` するので、
   `mergeTones` で **render ごとに表を混ぜる**。
-- **配線**: `UiSelectionRow.RichLabel`（`UiNode?`）を追加。`RenderRow` が
+- **配線**: `UiSelectionRow.RichLabel`（`UiNode?`）と
+  `UiSelectionRow.ValueTone`（`VerilogColorType?`）を追加。`RenderRow` が
   `null` のときだけ使う（`RenderRow` は行の文言を丸ごと差し替える契約なので
-  奪わない）。装飾（`→ candidate` / `(kept as written)` / `+N`）は
-  `BuildRowSuffix` 1 箇所で作り、**plain 行は連結・色付き行は muted run で追加**。
-  装飾に tone は付けない（フォーム自身の声であってパーサの知識ではない）。
+  奪わない）。
+- **色付き行は「値」を落とさない（重要）**。plain 行は
+  `.DATA_I( aa ) → bb` なので、色付き行も
+  `<label>( <value> ) → <candidate>` を組み立てる。ラベルだけ描くと
+  **ユーザが判断している接続先が消える**（実装当初そうなっていて、
+  テストが `input DATA_I → bb` を検出した）。
+  - ラベル = パーサの tone。**値と候補 = `ValueTone`**（どちらも signal 参照）。
+    **括弧・矢印・`+N`・`(kept as written)` は muted**（フォーム自身の声）。
+  - 装飾は `BuildRowSuffix` 1 箇所で作り、`AppendSuffix` が
+    「矢印まで」/「候補名」/「`+N`」に**割って**色を当てる（形は 2 つしかない）。
+  - `ValueTone` は **候補 [0]**（accept が書く signal）の `INamedElement.ColorType`
+    から取る（`AutoConnectBuilder.ToneOfSignal`。`SnippetFormBuilder` も同じ
+    関数を呼ぶので 2 つのフォームで色が食い違わない）。`Normal` は null に落とす。
 - **`Id` / `State` は init 専用**なので、行のノードを**後から書き換えない**。
   `AppendToLabel(label, suffix, id, state)` が**組み直す**（呼び出し元の label は
   毎回の再構築で再利用されるので、破壊してはいけない）。
 - 使っている場所: `SnippetFormBuilder`（Fill Port Connections）と
   `AutoConnectBuilder` → `AutoConnectPort.RichLabel` → `AutoConnectFormController`。
   どちらも `port.GetLabel()`（editor の hover と同じラベル）から作る。
-- テスト: `UiLabelTests`（8 件。run 分割 / port 名の tone / 単一 run /
-  `NoWrap` / 空 / plain 一致 / 直列化 / 表のキー一致）と
+- テスト: `UiLabelTests`（11 件。run 分割 / port 名の tone / 単一 run /
+  `NoWrap` / 空 / plain 一致 / 直列化 / 表のキー一致 / **色付き行が値と候補も
+  出す** / **値と候補が `ValueTone` を持ち括弧は持たない** / **kept 行の
+  マーカーに tone が付かない**）と
   `WebviewScriptTests.Renderer_PaintsTheToneFromTheServerTable`
   （`TONE_TABLE` / `applyTone` / `node.tone` があり、クライアントに
   **hex 直書きが無い**こと）。
-- **残り（未着手）**: `.port(value) → candidate` の**値と候補**の色分け
-  （`RenderRow` を `UiNode` 返しにする）、アイコン（`VerilogLabel` は
-  `AppendIconImage` が no-op で持てない）。
+- **残り（未着手）**: アイコン（`VerilogLabel` は `AppendIconImage` が no-op で
+  持てない）。`RenderRow` を `UiNode` 返しにする案は**不要になった**
+  （行の組み立ては controller が持ち、`RichLabel` / `ValueTone` で足りる）。
 
 ### Hierarchy クリックは 2 段階 (確定)
 

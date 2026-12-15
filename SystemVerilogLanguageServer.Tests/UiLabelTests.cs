@@ -188,4 +188,135 @@ public class UiLabelTests
             Assert.Equal(expectedKey, doc.RootElement.GetProperty("tone").GetString());
         }
     }
+
+    // ------------------------------------------------------------------
+    // The row a form actually renders
+    // ------------------------------------------------------------------
+
+    /// <summary>The text of every run in a rendered row, in order.</summary>
+    private static string RowText(UiNode node)
+    {
+        if (node is UiText text) return text.Text;
+        UiStack stack = Assert.IsType<UiStack>(node);
+        return string.Concat(stack.Children.Select(RowText));
+    }
+
+    /// <summary>Every run of a rendered row, flattened.</summary>
+    private static List<UiText> RowRuns(UiNode node)
+    {
+        if (node is UiText text) return new List<UiText> { text };
+        UiStack stack = Assert.IsType<UiStack>(node);
+        return stack.Children.SelectMany(RowRuns).ToList();
+    }
+
+    /// <summary>
+    /// Builds the expression node of one row through the real controller.
+    /// </summary>
+    private static UiNode ExpressionOf(UiSelectionRow row)
+    {
+        UiSelectionForm form = new()
+        {
+            Title = "t",
+            Rows = new[] { row },
+        };
+        UiSelectionFormController controller = new(form);
+        UiStack root = Assert.IsType<UiStack>(controller.Build());
+
+        // The rows live in the "rows" stack; a row itself is "select:<index>"
+        // (the id a click echoes back).
+        UiStack rows = root.Children.OfType<UiStack>()
+            .Single(stack => stack.Id == "rows");
+        UiStack line = rows.Children.OfType<UiStack>()
+            .Single(stack => stack.Id != null
+                && stack.Id.StartsWith("select:", StringComparison.Ordinal));
+
+        return line.Children
+            .Single(child => child.Id != null
+                && child.Id.StartsWith("expr:", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A coloured row must still show WHAT it writes and WHAT accepting changes
+    /// it to. The coloured form replaces the row's plain text, not its
+    /// information: rendering only the label would silently drop the connection
+    /// the user is deciding about.
+    /// </summary>
+    [Fact]
+    public void AColouredRow_StillShowsTheValueAndTheCandidate()
+    {
+        UiNode expression = ExpressionOf(new UiSelectionRow
+        {
+            Key = "DATA_I",
+            Label = "DATA_I",
+            RichLabel = VerilogLabelUi.ToUi(Label(
+                ("input ", VerilogColorType.Keyword),
+                ("DATA_I", VerilogColorType.Net))),
+            ValueTone = VerilogColorType.Net,
+            CurrentValue = "aa",
+            Candidates = new[] { "bb" },
+        });
+
+        string text = RowText(expression);
+
+        // The port declaration, the value it writes, and the candidate - the
+        // same three things the plain row draws.
+        Assert.Contains("input ", text);
+        Assert.Contains("DATA_I", text);
+        Assert.Contains("(aa)", text);
+        Assert.Contains("bb", text);
+    }
+
+    /// <summary>
+    /// The value and the candidate are signal references, so they carry the
+    /// row's <see cref="UiSelectionRow.ValueTone"/>; the punctuation does not.
+    /// </summary>
+    [Fact]
+    public void TheValueAndCandidate_CarryTheSignalTone()
+    {
+        UiNode expression = ExpressionOf(new UiSelectionRow
+        {
+            Key = "DATA_I",
+            Label = "DATA_I",
+            RichLabel = VerilogLabelUi.ToUi(Label(("DATA_I", VerilogColorType.Net))),
+            ValueTone = VerilogColorType.Register,
+            CurrentValue = "aa",
+            Candidates = new[] { "bb" },
+        });
+
+        List<UiText> runs = RowRuns(expression);
+
+        Assert.Equal(VerilogColorType.Register, runs.Single(run => run.Text == "aa").Tone);
+        Assert.Equal(VerilogColorType.Register, runs.Single(run => run.Text == "bb").Tone);
+
+        // The brackets and the arrow are the form's own voice, not something the
+        // parser resolved, so they must not pretend to be a declaration.
+        Assert.Null(runs.Single(run => run.Text == "(").Tone);
+        Assert.Null(runs.Single(run => run.Text == ")").Tone);
+    }
+
+    /// <summary>
+    /// A row that keeps what is written has no candidate to colour, but the
+    /// marker must still be readable - and it must not be painted as a signal.
+    /// </summary>
+    [Fact]
+    public void AKeptRow_ShowsTheMarkerWithoutASignalTone()
+    {
+        UiNode expression = ExpressionOf(new UiSelectionRow
+        {
+            Key = "DATA_I",
+            Label = "DATA_I",
+            RichLabel = VerilogLabelUi.ToUi(Label(("DATA_I", VerilogColorType.Net))),
+            ValueTone = VerilogColorType.Net,
+            CurrentValue = "aa[1]",
+            Candidates = new[] { "aa" },
+            KeepsExistingValue = true,
+        });
+
+        string text = RowText(expression);
+        Assert.Contains("(aa[1])", text);
+        Assert.Contains("kept as written", text);
+
+        List<UiText> runs = RowRuns(expression);
+        Assert.Null(runs.Single(run => run.Text == " (kept as written)").Tone);
+    }
 }
