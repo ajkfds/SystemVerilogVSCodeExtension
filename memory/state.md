@@ -1,6 +1,12 @@
 # 現在の状態
 
-- 最終更新: **`Snippets.AutoConnect` と `Snippets.ConnectionCheck` を `UiForm` の
+- 最終更新: **Simulation Setup 行が「階層を末端まで parse してから」集める**ように
+  なった。`BuildSimulationSetupText` が `WalkAllHierarchiesToLeaves` を
+  **同期で**呼び、全 project の instance ツリーを葉まで parse してから
+  `SimulationSetup.Create` を走らせる。**menu を開くだけでは走らない**
+  （`ResolveHierarchyMenuFile` は walk しない）。テスト **540 件合格**、
+  `dotnet build` 0 エラー。詳細は下の「Simulation Setup は末端まで parse する」。
+- 直前: **`Snippets.AutoConnect` と `Snippets.ConnectionCheck` を `UiForm` の
   実装へ移行した**。行の規則は `UiSelectionModel`（UI なし）、行の見た目と
   キーボードは `UiSelectionView`（= `UiForm` を作る）、`UiSelectionFormController`
   は `UiSelectionForm`（データ記述）をそれへ**適合させるだけ**の薄い層になった。
@@ -8,7 +14,6 @@
   **自分で `UiForm` を組む**（`UiSelectionForm` を経由しない）。
   id 文字列の解析はもう無い（ハンドラが行 index を閉じ込める）。
   wire の id（`select:1` / `accept:1` / `apply` / `cancel`）は**維持**。
-  テスト **517 件合格**、`dotnet build` 0 エラー。
   詳細は下の「Snippet のフォームは UiForm を直接組む (確定)」。
 - 直前: **`SystemVerilogCore.Ui` に保持型の UI フレームワークを追加**
   （`UiForm` / `UiItem` / `UiLabel` / `UiButtonItem` / `UiPanel` / `UiSeparator`）。
@@ -766,6 +771,39 @@
   既存の `UiSelectionFormControllerTests` / `UiLabelTests` /
   `AutoConnectFormControllerTests` / `ConnectionCheckTests` /
   `UiProtocolTests` は**無変更で合格**（wire 契約が変わっていない証拠）。
+
+### Simulation Setup は末端まで parse する (確定)
+
+- **要件**: menu から Simulation Setup を取る時、RTL Hierarchy の階層を
+  **末端まで full parse してから**集める。
+- **実装**: `BuildSimulationSetupText` の冒頭で
+  `InMemorySystemVerilogCore.WalkAllHierarchiesToLeaves` を**同期で**呼ぶ。
+  - クリックされた file を**最初に**、次に全 project の全 file。
+    `// @project` で別 folder の file に届くので、1 project だけでは足りない。
+  - `WalkBelow(..., yieldToForeground: false)` を使う。この呼び出し**自身**が
+    foreground request なので、`WaitForForegroundHierarchy` で待つと**自分自身と
+    デッドロック**する。
+  - file の body は `EnsureBuiltForResolve` で先に parse する（index parse は
+    名前だけで body を飛ばしているので、下に何も無い）。
+- **menu を開くだけでは走らない**。walk は `BuildSimulationSetupText` にだけ
+  あり、`ResolveHierarchyMenuFile` は**何も parse しない**。ここを間違えると
+  「右クリックのたびに設計全体を parse」になる（実装中に一度そうなって直した）。
+  固定: `SimulationSetupFullParseTests.OpeningTheMenu_DoesNotParseTheHierarchy`。
+- **`EnsureProjectBuilt` を削除**。file を全部 full parse しても
+  `VerilogInstanceItem.ParsedResult` は**展開するまで null** なので、instance
+  ツリーを歩く collector には効かない（同じ間違いを繰り返さないよう、削除跡に
+  その旨をコメントで残した）。
+- **`WalkAllHierarchiesToLeaves` の戻り値**は parse した instance 数。ログ
+  （`Global.AppendLog`）に出す。cancel / 失敗は**行を落とさず**、parse 済みの
+  範囲で collector を走らせる。
+- テスト: `SimulationSetupFullParseTests`（4 件。3 階層を**展開せずに**列挙 /
+  instance node が parse される / 空設計でも答える / menu だけでは parse しない）。
+- **正直な補足**: 現状の collector は `FindInstanceItem` 経由で instance を
+  **遅延 parse** するので、この 4 件は**旧実装（file 単位 parse）でも通る**。
+  つまりこの変更は「正しさの修正」ではなく「要求どおり末端まで parse してから
+  集める」という**明示的な保証**への変更。`generate if` の枝は parser が
+  解決しない（`rtl/hierarchy` が `nodes: []` を返す）ため、その形のテストは
+  入れていない（別件の parser 側の制約）。
 
 ### フォーム行はパーサのラベルで色付け (確定)
 

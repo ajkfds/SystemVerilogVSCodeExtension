@@ -56,6 +56,7 @@ public class WebviewScriptTests
     [InlineData("uiView.js")]
     [InlineData("uiRenderer.js")]
     [InlineData("messageView.js")]
+    [InlineData("parseLogView.js")]
     public void Scripts_HaveBalancedBrackets(string name)
     {
         string text = ReadScript(name);
