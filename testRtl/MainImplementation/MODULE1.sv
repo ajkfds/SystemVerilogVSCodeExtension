@@ -7,13 +7,13 @@ input wire	RST_X_I		// @sync reset
 );
 
 MODULE1E1 MODULE1E1_0 (
-// test
-.DATA_I	( DATA_I ),
-// clock & reset
-.CLK_I	(  ),
-.RST_X_I	(  )
+	// test
+	.DATA_I	( DATA_I ),
+	.DATA_O	(  ),
+	// clock & reset
+	.CLK_I	(  ),
+	.RST_X_I	(  )
 );
-
 
 MODULE1E1 MODULE1E1_1 (
 // test
@@ -24,6 +24,14 @@ MODULE1E1 MODULE1E1_1 (
 	.RST_X_I	(  )
 );
 
+MODULE1E1 MODULE1E1_2 (
+	// test
+	.DATA_I	(  ),
+	.DATA_O	(  ),
+	// clock & reset
+	.CLK_I	(  ),
+	.RST_X_I	(  )
+);
 
 
 endmodule

@@ -10,7 +10,11 @@ input	RST_X_I		// @sync reset
 );
 
 
-
+function [1:0] get_state_next;
+begin
+	
+end
+endfunction
 
 
 endmodule

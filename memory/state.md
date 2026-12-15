@@ -1,13 +1,21 @@
 # 現在の状態
 
-- 最終更新: **`SystemVerilogCore.Ui` に保持型の UI フレームワークを追加**
+- 最終更新: **`Snippets.AutoConnect` と `Snippets.ConnectionCheck` を `UiForm` の
+  実装へ移行した**。行の規則は `UiSelectionModel`（UI なし）、行の見た目と
+  キーボードは `UiSelectionView`（= `UiForm` を作る）、`UiSelectionFormController`
+  は `UiSelectionForm`（データ記述）をそれへ**適合させるだけ**の薄い層になった。
+  `AutoConnectFormController` / `ConnectionCheckFormController` は
+  **自分で `UiForm` を組む**（`UiSelectionForm` を経由しない）。
+  id 文字列の解析はもう無い（ハンドラが行 index を閉じ込める）。
+  wire の id（`select:1` / `accept:1` / `apply` / `cancel`）は**維持**。
+  テスト **517 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「Snippet のフォームは UiForm を直接組む (確定)」。
+- 直前: **`SystemVerilogCore.Ui` に保持型の UI フレームワークを追加**
   （`UiForm` / `UiItem` / `UiLabel` / `UiButtonItem` / `UiPanel` / `UiSeparator`）。
   `UiForm.Contents` に item を足すと UI になり、item の `Clicked` / `KeyPressed`
   が挙動になる。**`UiNode` は不変の wire 契約のまま**（フレームワークは
-  その上に載り、4 種類しか emit しない）。id 文字列の解析
-  （`StartsWith("select:")` / `int.TryParse` / `LastIndexOf(':')`）が消えた。
-  最初の移行先は `MessageListController`。テスト **502 件合格**、
-  `dotnet build` 0 エラー。詳細は下の「UI フレームワークは保持型 + wire 型の 2 層」。
+  その上に載り、4 種類しか emit しない）。最初の移行先は `MessageListController`。
+  詳細は下の「UI フレームワークは保持型 + wire 型の 2 層」。
 - 直前: **Snippet のフォーム行をパーサの色付きラベルで描けるようにした**。
   `UiText.Tone`（= `VerilogColorType` を再利用）を追加し、
   `VerilogLabelUi.ToUi()` が `VerilogLabel` を **run ごとの `UiText` の横並び
@@ -713,13 +721,51 @@
   `StartsWith("scope:")` / `RowPrefix` / `int.TryParse` が消えた。
   行のクリックは**自分の entry を閉じ込めて** `LastActions` に reveal を積む
   （`Action` は戻り値を返せないため）。
-- **残り**: `UiSelectionFormController`（テストが最も厚いので最後）、
-  `NodePropertyFormBuilder`（`UiSelectionForm` のままで可）。
+- **残り**: `NodePropertyFormBuilder`（`UiSelectionForm` のままで可）。
   `VerilogLabelUi.ToUi` は `UiLabel.SetLabel` に吸収できるが未着手。
 - テスト: `UiFormTests`（18 件。順序 / 入れ子 / 不可視 / 語彙 / wire 形 /
   id 安定性 / id 一意性 / 明示 id / クリック / payload / 無ハンドラ /
   例外封じ込め / focus 移動とクランプ / bubbling と Handled / focus 無し /
   クリックで focus / close 2 経路）。
+
+### Snippet のフォームは UiForm を直接組む (確定)
+
+- **移行したもの**: `Snippets.AutoConnect.AutoConnectFormController` と
+  `Snippets.ConnectionCheck.ConnectionCheckFormController`。どちらも
+  **自分で `UiForm` を組む**（`UiSelectionForm` を組み立てて
+  `UiSelectionFormController` に渡す形をやめた）。
+- **層は 3 つに分かれた**:
+  ```
+  UiSelectionModel   ← 規則だけ（UI なし）。選択位置 / accept / reject / state
+  UiSelectionView    ← UiForm を作る（レイアウト + キーボード + 行の描画）
+  AutoConnectForm…   ← 自分で View を設定する（行の意味と apply だけ持つ）
+  ConnectionCheck…   ← 同上（RenderRow と Activate を設定する）
+  ```
+  - `UiSelectionModel` は `UiNode` / `UiForm` を**参照しない**。だから規則を
+    ホスト無しでテストできる（`UiSelectionViewTests` の `StateOf` / `accept`）。
+  - `UiSelectionView` は **`IUiController` を実装する**。`rtl/ui/open` が
+    要求する契約がそのまま満たせるので、アダプタを挟まない。
+- **`UiSelectionForm` は残した**。`rtl/ui/open` の `snippetForm` 経路
+  （`SnippetFormBuilder` → `UiSelectionFormController`）が**データ記述**として
+  使っており、`UiSelectionFormController` はそれを `UiSelectionView` へ
+  **適合させるだけ**の薄い層になった。プロトコルを変えないための境界。
+- **id は維持**。`select:<i>` / `accept:<i>` / `reject:<i>` / `apply` /
+  `cancel` / `rows` / `header` / `hint` / `marker:<i>` / `dir:<i>` /
+  `state:<i>` / `expr:<i>` / `group:<i>` / `empty` / `error`。
+  ハンドラは**行 index を閉じ込める**ので、id はもう解析されない
+  （`UiSelectionViewTests.TheDocumentedNodeIds_AreStillEmitted` が id を、
+  `ARowButton_DecidesItsOwnRow` が「解析していない」ことを固定）。
+- **色付きラベルの埋め込み**: `UiSelectionRow.RichLabel` は `UiNode`（パーサの
+  `VerilogLabelUi.ToUi` の出力）なので、item 層へ `UiItemImport.FromNode` で
+  写す。**新しいノード型は増やしていない**（4 種類のまま）。
+- **`Error` は View の状態**。apply が失敗した理由（stale / 再構築不能）を
+  フォーム自身が持ち、`Handle` の冒頭でクリアする。前回の不満が残らない。
+- テスト: `UiSelectionViewTests`（12 件。item で組む / id 維持 / 行ボタンが
+  自分の行を決める / accept・reject と前進 / 式の保持 / クランプ / state 規則 /
+  行の文言 / ナビゲーションリストは decision を描かない / 空フォーム）。
+  既存の `UiSelectionFormControllerTests` / `UiLabelTests` /
+  `AutoConnectFormControllerTests` / `ConnectionCheckTests` /
+  `UiProtocolTests` は**無変更で合格**（wire 契約が変わっていない証拠）。
 
 ### フォーム行はパーサのラベルで色付け (確定)
 
