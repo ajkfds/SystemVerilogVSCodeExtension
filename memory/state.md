@@ -1,6 +1,14 @@
 # 現在の状態
 
-- 最終更新: **背景 walk のキャンセルをキー単位にした（`cancelKey`）**。
+- 最終更新: **インスタンスパースの key 単位キャッシュを読むようにした（重大）**。
+  `instanceParsedDocuments` は**書かれていたが読まれていなかった** —
+  `ParseInstanceNode` が毎回 `ParseInstanceAsync` を呼び、同じ内容をノードごとに
+  再パースしていた。rtleditor の設計（`ParsedDocument.KeyGenerator` =
+  path + module + overrides 単位で 1 つ）を復元。実測: ファンアウト 4×4 の
+  84 ノードで **84 回 → 3 回**（キー数）。キャッシュを外すと **108 回**に戻る。
+  テスト **573 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「インスタンスパースは key 単位でキャッシュする (確定)」。
+- 直前: **背景 walk のキャンセルをキー単位にした（`cancelKey`）**。
   従来は CTS が**グローバル 1 本**で、**無関係な部分木の walk 同士が殺し合って**
   いた。実測: `a0→…→a149` の walk 中に `b0→…→b149` の walk を始めると
   **A が中断され a149 が未パースのまま**（`A finished = False`）。
@@ -499,6 +507,40 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### インスタンスパースは key 単位でキャッシュする (確定)
+
+- **症状**: parse が延々終わらない。**二重投入ではない**（ノード数・パース回数は
+  `1 ノード = 1 パース` で整合していた）。
+- **原因**: `instanceParsedDocuments`（キー = `ParsedDocument.KeyGenerator` =
+  **path + module + overrides**）は `RegisterInstanceParsedDocument` で
+  **書かれていたが、読まれていなかった**。`GetInstancedParsedDocument` の
+  呼び出し元が 0 件で、`ParseInstanceNode` が毎回 `ParseInstanceAsync` を
+  呼んでいた。つまり**同じ内容をノードごとに再パース**していた。
+- **rtleditor の設計**（ユーザー指摘）: key 単位で 1 つの parsedDocument を
+  sourceFile に登録し、**同じ key は二度パースしない**。ノードは別でも
+  parsedDocument は共有。循環もこの key で管理していた。
+- **修正**: `ParseInstanceNode` が key を作り、
+  `GetInstancedParsedDocument(key)` を**先に読む**。fresh ならそれを返す。
+- **fresh 判定は必須**: key に**テキストが含まれない**ので、依存を編集しても
+  key は同じ。`IsInstanceParseFresh` が `cached.VerilogDocument.CreateString()`
+  と現在のテキストを比較する。無いと編集が反映されない。
+- **実測（ファンアウト 4×4 = 84 ノード、キーは 3）**:
+  | | インスタンスパース回数 |
+  |---|---|
+  | 修正前 | **84** |
+  | 修正後 | **3** |
+  | キャッシュ読みを外す | **108**（テストが退行を検出） |
+- **テスト**: `InstanceParseCacheTests`（4 件）
+  - `AFanOutDesign_ParsesOncePerKey_NotOncePerNode`（84 ノード → 3 パース）
+  - `TwoInstancesWithTheSameOverrides_ShareOneParse`
+  - `TwoInstancesWithDifferentOverrides_EachParse`（**逆方向**。key に
+    overrides が入っていることの固定。ファイル単位キャッシュだと通ってしまう）
+  - `AnEditedDependency_IsParsedAgain`（fresh 判定）
+- **罠**: `SetText(text)`（version 無し）は**バージョンを据え置く**（「既に持って
+  いるテキスト」用、format-on-save など）。編集を模すときは
+  `SetText(text, version)` を使う。据え置き版で書くと `didChange` が送らない
+  状態をテストしてしまう。
 
 ### 背景 walk のキャンセルはキー単位 (確定)
 
