@@ -1,6 +1,17 @@
 # 現在の状態
 
-- 最終更新: **parse log を `LogOutputChannel` に変えた**（`{ log: true }`）。
+- 最終更新: **LoadParse の並列化がデッドロックしていたのを修正**。
+  初期インデックス走査を `Parallel.For` にした直後、**2 ファイルでも**止まった
+  （`dotnet test` が 1400s で終わらない）。原因は **build が自分自身を再入**して
+  いたこと: `BuildSymbols` の末尾の参照走査が `FindDeclarationByName` を呼び、
+  それが `EnsureBuilt` を通る。index parse は `EnsureBuilt` から見て「built」では
+  ないので、**index parse の内側から 2 回目のフル parse が走った**。フル parse は
+  名前空間越しに他ファイルの `ParsedDocument` getter を叩き、それが相手を build
+  するので、**互いを instantiate する 2 ファイルが ABBA デッドロック**した。
+  修正は走査を**表だけ見る** `FindDeclarationInTable` に変えること（+1 行）。
+  詳細は下の「LoadParse の並列化は build の再入でデッドロックした (確定)」。
+  テスト **549 件合格**、`dotnet build` 0 エラー。
+- 直前: **parse log を `LogOutputChannel` に変えた**（`{ log: true }`）。
   素の `createOutputChannel` は **ANSI を解釈しない**ので、SGR コードが
   そのまま `?[38;5;203m` のように出ていた。色は **severity**（trace / debug /
   info / warning / error）で付くので、6 つの semantic token を 5 段階へ畳んだ
@@ -453,6 +464,49 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### LoadParse の並列化は build の再入でデッドロックした (確定)
+
+- **症状**: 初期インデックス走査（`LspHandler.IndexFiles`）を `Parallel.For` に
+  したら、**ファイル 2 個でも** `dotnet test` が 1400s で終わらなかった。
+- **計測**: `Global.AppendLog`（lock フリー）にロック遷移と
+  `Environment.StackTrace` を出して確定させた。観測されたのは:
+  ```
+  t13 index-hold m0.sv / t17 index-hold m1.sv      <- それぞれ _buildLock を保持
+  t13 ensure-hold m0.sv built=True indexOnly=True  <- 同じスレッドで再入（再帰 lock）
+  t17 ensure-hold m1.sv built=True indexOnly=True
+  t13 PROMOTE m0.sv ... t13 ensure-wait m1.sv      <- 相手の lock を待つ
+  t17 PROMOTE m1.sv ... t17 ensure-wait m0.sv      <- 相互待ち = ABBA
+  ```
+  ファイルは 2 つで十分。`IsIndexOnly` が両方 `false` になっていたのが
+  「index parse の内側でフル parse が走った」証拠。
+- **原因は build の再入**: `BuildSymbols` の末尾が
+  `BuildSymbolsFromParsedDocument` → `AppendReferences` → **`FindDeclarationByName`**
+  を呼ぶ。`FindDeclarationByName` は `EnsureBuilt()` を通り、`EnsureBuilt` は
+  **index-only を「built ではない」と扱う**（`if (_built && !_indexOnly) return;`）
+  ので、**index parse の中から 2 回目のフル parse が走る**。
+  フル parse は名前空間越しに他ファイルを解決し、その
+  `ParsedDocument` getter が**相手を build** する。互いを instantiate する
+  2 ファイルで、それぞれが自分の `_buildLock` を持ったまま相手を待つ。
+- **なぜ以前のコメントが間違っていたか**: 「LoadParse はヘッダで止まるので
+  他ファイルを解決しない」という主張は**パーサについては正しい**が、
+  **index parse の後に走る参照走査**を見落としていた。ここが
+  `EnsureBuilt` を呼ぶので、モードの話は無関係だった。
+- **修正**: 参照走査を**表だけ見る** `FindDeclarationInTable` に変える。
+  `FindDeclarationByName` は `EnsureBuilt()` + `FindDeclarationInTable()` に
+  分解し、**build の内側からは table-only を呼ぶ**。ロックは増減していない。
+- **不変条件（今後守る）**: **`BuildSymbols` の中から build する getter を
+  呼ばない**。並列化を安全にしているのは「index parse が自分のファイルしか
+  触らない」ことであって、「パースモードが本体を飛ばす」ことではない。
+- **`PeekParsedDocument` を追加**。`ParsedDocument` は getter が parse するので、
+  **index parse の結果を検査したい読者はそれを使ってはいけない**
+  （読むことが状態を変える）。`TreeShape` と同じ規則。
+  `InitialIndexPassTests` はこれを読む（旧 `ParsedDocument` だと
+  テスト自身が promote してしまい、`IsIndexOnly` の assert が落ちる）。
+- テスト: `InitialIndexPassTests`（7 件）。**修正を戻すと 2 ファイルでハング**する。
+  実測 1400s+ タイムアウト → **293 ms**。全 **549 件合格**。
+- **教訓**: 並列化したら**最小ケース（2 件）でまず回す**。40 件で試すと
+  「たまたま 1 本のスレッドに載って通る」ことがあり、原因を見落とす。
 
 ### 名前空間のロックはファイル呼び出しを跨がない (確定)
 
