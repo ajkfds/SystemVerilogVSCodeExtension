@@ -1,6 +1,15 @@
 # 現在の状態
 
-- 最終更新: **ワークスペースのフル parse も並列化**（`ParseFiles` の 2 パスとも）。
+- 最終更新: **入れ子 build の上限を導入（スタックオーバーフロー修正）**。
+  ガードを「並列パスのワーカー内だけ」に限定していたのが誤りだった。
+  **Simulation Setup の walk は並列パスではない**のでガードが効かず、
+  `m0 → m1 → … → m200` の連鎖で **スタックオーバーフロー**（プロセスが落ちる）。
+  `AsyncLocal<int> _nestedBuildDepth` で**深さ 1 段**まで許可し、それ以上は
+  build しない形に変更。**並列パス限定をやめた**（`_inParallelPass` は削除）。
+  Simulation Setup は**キャンセルされない**ことも実測で確認済み。
+  テスト **565 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「入れ子 build は深さで制限する (確定)」。
+- 直前: **ワークスペースのフル parse も並列化**（`ParseFiles` の 2 パスとも）。
   デッドロックを避けるための「入れ子 build 禁止」ガードは**並列パスのワーカー内
   だけ**に限定した（前景の遅延解決は従来どおり）。限定しないと
   `ExpandBeforeBackgroundParseFinishes_ShowsInstances` が落ちる — 展開は
@@ -481,6 +490,53 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### 入れ子 build は深さで制限する (確定)
+
+- **前回の誤り**: 「入れ子 build の禁止」を**並列パスのワーカー内だけ**に
+  限定した（前景の展開を壊さないため）。だが **Simulation Setup の walk
+  (`WalkAllHierarchiesToLeaves`) は並列パスではない**のでガードが効かず、
+  連鎖が**無制限に再帰**した。実測:
+  | 深さ | 結果 |
+  |---|---|
+  | 20 | ✅ 正常（`parsed=19`） |
+  | **200** | ❌ **Stack overflow でプロセス落ち** |
+  スタックトレースは
+  `FindRootNamedElement → EnsureBuilt → BuildSymbols → parse → DataTypeFactory → DefinitionNameSpace.Get → FindRootNamedElement → …`
+  の再帰。**並列かどうかと無関係に危険**で、症状が違うだけ（並列＝デッドロック /
+  逐次＝スタックオーバーフロー）。
+- **修正**: `AsyncLocal<int> _nestedBuildDepth` で**再入の深さ**を数え、
+  `MaxNestedBuildDepth = 1` を超えたら build しない。
+  ```csharp
+  private bool MayBuildNow =>
+      _buildingFile.Value is not { } outer      // 何も build していない
+      || ReferenceEquals(outer, this)           // 自分自身（Rebuild→EnsureBuilt）
+      || _nestedBuildDepth.Value < MaxNestedBuildDepth;   // 1 段までは許可
+  ```
+  **`_inParallelPass` は削除**（深さ制限が上位互換）。`RunAsBuild` が
+  深さを増減する。
+- **なぜ 1 段か**: 前景の展開は「`top` の子を出す = `mid` を解決する」ために
+  **1 段必要**（0 にすると `WorkspaceHierarchyTests
+  .ExpandBeforeBackgroundParseFinishes_ShowsInstances` が落ちる）。1 段で
+  足り、かつ深い連鎖でもスタックを溢れさせない。
+- **Simulation Setup は止めない（実測で確認）**: 200 段の連鎖を
+  `WalkAllHierarchiesToLeaves(..., CancellationToken.None)` で歩いている最中に
+  `CancelHierarchyWalk()` を呼んでも **`parsed=199` で完走、キャンセル 0 件**。
+  Simulation Setup は `CancellationToken.None` を渡しており、`_walkToken` は
+  AsyncLocal なので**別スレッドの walk には漏れない**。
+  （`CancelHierarchyWalk` が止めるのは `StartHierarchyWalk` の背景 walk だけ。）
+- **キャンセルの契約**: `WalkAllHierarchiesToLeaves` はキャンセル時に
+  **`OperationCanceledException` を投げる**（部分的な件数を返さない）。
+  呼び出し側（`LspHandler.HierarchyMenu.cs`）が捕捉して、parse 済みの範囲で
+  collector を走らせる。
+- テスト: `NestedBuildDepthTests`（4 件）
+  - `ADeepChain_WalksToTheLeaves`（**深さ 200**。修正前はプロセスが落ちる）
+  - `ADeepChain_EndsUpFullyParsed`（深さ制限で途中で止まらないこと）
+  - `OneLevelOfNesting_IsStillAllowed`（前景の展開が壊れないこと）
+  - `ACancelledWalk_StopsEarly`（例外契約と、最後まで到達しないこと）
+- **教訓**: 再帰の危険を「スレッド構成」で判断しない。**再入の深さ**で
+  判断する。並列 / 逐次で症状（デッドロック / スタックオーバーフロー）が
+  変わるだけで、危険自体は同じ。
 
 ### フル parse の並列化とガードの適用範囲 (確定)
 

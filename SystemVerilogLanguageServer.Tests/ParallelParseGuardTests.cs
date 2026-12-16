@@ -86,19 +86,15 @@ public class ParallelParseGuardTests : IDisposable
     /// reproduces it. A <c>Parallel.For</c> may schedule both iterations onto
     /// one thread and hide the bug.
     /// </para>
-    /// <para>
-    /// Each thread is marked with <c>BeginParallelPass</c> because that is what
-    /// the real pass does - the nested-build guard is scoped to a pass worker
-    /// (a foreground expand keeps the lazy build). Without the marking this
-    /// test would be exercising a configuration the server never runs.
-    /// </para>
+    /// The nested-build guard is not scoped to a pass: it bounds how deep the
+    /// nesting may go, whatever the threading (see <c>MayBuildNow</c>), so these
+    /// threads need no marking.
     /// </remarks>
     private static bool RunOnTwoThreads(Action<int> body, TimeSpan timeout)
     {
         using CountdownEvent both = new(initialCount: 2);
         void Run(int parity)
         {
-            using IDisposable pass = InMemoryFile.BeginParallelPass();
             try { body(parity); }
             catch (Exception) { /* a per-file failure is not what this measures */ }
             finally { both.Signal(); }
