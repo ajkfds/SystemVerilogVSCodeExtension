@@ -1,6 +1,15 @@
 # 現在の状態
 
-- 最終更新: **入れ子 build の上限を導入（スタックオーバーフロー修正）**。
+- 最終更新: **背景 walk のキャンセルをキー単位にした（`cancelKey`）**。
+  従来は CTS が**グローバル 1 本**で、**無関係な部分木の walk 同士が殺し合って**
+  いた。実測: `a0→…→a149` の walk 中に `b0→…→b149` の walk を始めると
+  **A が中断され a149 が未パースのまま**（`A finished = False`）。
+  `Dictionary<string, CTS> _hierarchyWalkCancellations` に変え、**同じキーだけ**
+  が互いを打ち消す。既定キーは root URI（= 1 ファイル 1 walk）。
+  同一キーでの打ち消し（クリック連打を安くする挙動）は**維持**。
+  テスト **569 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「背景 walk のキャンセルはキー単位 (確定)」。
+- 直前: **入れ子 build の上限を導入（スタックオーバーフロー修正）**。
   ガードを「並列パスのワーカー内だけ」に限定していたのが誤りだった。
   **Simulation Setup の walk は並列パスではない**のでガードが効かず、
   `m0 → m1 → … → m200` の連鎖で **スタックオーバーフロー**（プロセスが落ちる）。
@@ -490,6 +499,46 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### 背景 walk のキャンセルはキー単位 (確定)
+
+- **症状（実測）**: `a0→…→a149` の背景 walk を走らせている最中に、
+  **無関係な** `b0→…→b149` の walk を始めると、**A が中断**され
+  `a149` が index-only のまま残る（`A finished = False` / `B finished = True`）。
+  A と B は**ファイルを共有しない**ので、打ち消す理由が無い。
+- **原因**: `_hierarchyWalkCancellation` が**グローバル 1 本**で、
+  `StartHierarchyWalk` が**どんな walk でも**前の 1 本をキャンセルしていた。
+- **修正**: `Dictionary<string, CancellationTokenSource> _hierarchyWalkCancellations`
+  にし、**同じキーの walk だけ**を打ち消す。
+  ```csharp
+  internal void StartHierarchyWalk(HierarchyWalkRoot root, string? cancelKey = null)
+  {
+      string key = string.IsNullOrEmpty(cancelKey) ? root.Uri : cancelKey;
+      lock (_hierarchyWalkLock)
+      {
+          if (_hierarchyWalkCancellations.TryGetValue(key, out var previous))
+          { previous.Cancel(); previous.Dispose(); }
+          cancellation = new();
+          _hierarchyWalkCancellations[key] = cancellation;
+      }
+      ...
+  ```
+- **既定キーは root URI**。クリックの打ち消し単位は「同じファイルの木」なので、
+  1 ファイル 1 walk が自然。**同一キーでの打ち消しは維持**（深い木を
+  クリックで辿る時、打ち消さないと walk が積み上がる）。
+- **`CancelHierarchyWalk()` はキーを見ない**（全 walk を止める）。
+  これは「テキストが変わった」経路なので、**どの walk も stale**。
+- **後始末は自分のエントリだけ消す**: 新しい walk が同じキーを置き換えている
+  場合、無条件に消すと**走っている walk のハンドルを失う**（キャンセル不能）。
+  `ReferenceEquals` で確認してから `Remove`。
+- **テスト**: `HierarchyWalkKeyTests`（4 件）
+  - `AnUnrelatedWalk_DoesNotCancelTheFirst`（**キーを無視すると 30s で落ちる**
+    ことを確認済み。これが報告された不具合そのもの）
+  - `WalksOnTheSameKey_SupersedeEachOther`（打ち消しを落としていないこと。
+    こちらを入れないと「1 本しか走らせない」実装でも上のテストが通る）
+  - `RepeatedWalksOnOneKey_LeaveOneRegistration`（辞書が増えないこと）
+  - `AnEditCancelsEveryWalk`（`CancelHierarchyWalk` はキーを見ないこと）
+- **`RunningHierarchyWalkCount`** を追加（テスト用）。
 
 ### 入れ子 build は深さで制限する (確定)
 
