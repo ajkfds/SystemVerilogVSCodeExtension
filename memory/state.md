@@ -1,6 +1,13 @@
 # 現在の状態
 
-- 最終更新: **並列 parse のデッドロックを「入れ子 build の禁止」で解決**。
+- 最終更新: **ワークスペースのフル parse も並列化**（`ParseFiles` の 2 パスとも）。
+  デッドロックを避けるための「入れ子 build 禁止」ガードは**並列パスのワーカー内
+  だけ**に限定した（前景の遅延解決は従来どおり）。限定しないと
+  `ExpandBeforeBackgroundParseFinishes_ShowsInstances` が落ちる — 展開は
+  「top の子 = mid」を解決するために**入れ子 build が必要**だから。
+  テスト **561 件合格**（3 回連続で安定）、`dotnet build` 0 エラー。
+  詳細は下の「フル parse の並列化とガードの適用範囲 (確定)」。
+- 直前: **並列 parse のデッドロックを「入れ子 build の禁止」で解決**。
   前回は参照走査を表引きに変えて index pass のデッドロックを直したが、**フル
   parse の並列化は同じ理由でデッドロックする**ことを実測で確認した（index pass
   後に 2 スレッドでフル parse → 15s タイムアウト）。原因は
@@ -474,6 +481,47 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### フル parse の並列化とガードの適用範囲 (確定)
+
+- **何を並列化したか**: `LspHandler.ParseFiles` の 2 パスとも。
+  `RunPerFile`（index / parse / re-parse で共通）が `Parallel.For` で回す。
+  並列度は `min(ファイル数, ProcessorCount)`。
+- **なぜパス 1 を並列にしてよいか**: 「順序で解決結果が変わる」は**結果**の話で、
+  **2 パス構成が吸収する**。パス 1 は未解決を残してよく、全ファイル登録後に走る
+  パス 2（`RebuildIfHasErrors`）が解決する。**順序は最終結果を決めない。**
+  - パス 2 は**依存順ではなくファイル単位で並列**。editor の `ParseHierarchy` は
+    依存順の「上昇パス」で 1 回で解決するが、こちらは 2 回で収束する。順序を
+    維持するより安く、逐次版がもともとやっていたことでもある。
+- **【重要】ガードの適用範囲を並列パスのワーカー内だけに限定した**。
+  最初は無条件に「build 中は別ファイルを build しない」にしたが、
+  `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances`
+  が落ちた。**前景の展開は入れ子 build が必要**（`top` を parse 中に `mid` を
+  build しないと、その階層が空になる）。単独実行では背景パースが先に終わって
+  通ってしまい、**フルスイートで初めて露見**した。
+  - デッドロックは**両側とも入れ子 builder**（同じパスの 2 ワーカー）でのみ起きる。
+    だからガードはパスのワーカーにだけ要る。
+  - 実装: `AsyncLocal<bool> _inParallelPass`。`InMemoryFile.BeginParallelPass()`
+    を `RunPerFile` のワーカー本体で張る。`MayBuildNow` は
+    `!_inParallelPass.Value || 入れ子なし || 自分自身` のとき true。
+  - **前景（hover / 補完 / 定義 / 展開）はガードの外**なので、遅延 build は無傷。
+- **テストの書き方で踏んだ罠**: ガードをテストする時、生のスレッドで
+  `EnsureBuiltForResolve` を呼ぶだけでは**ガードが効かない**（`_inParallelPass`
+  が立たない）。実契約どおり `BeginParallelPass()` を張る必要がある。
+  張らずに書くと「ガードを外してもテストが通る」状態になり、検証にならない。
+- **`TheSecondPass_IsWhatResolvesAForwardReference` は決定論的に書く**。
+  `ParseFiles` のパス 1 は並列なので、コア数によっては `b` が `a` より先に終わり
+  **パス 1 だけで解決してしまう**（＝パス 2 を外してもテストが通る）。
+  そこでパス 1 を**手で最悪順に**駆動し、`UnfoundModules` に `b` が残ることを
+  確認してからパス 2 を回す。**パス 2 を外すとこのテストは落ちる**（確認済み）。
+- テスト:
+  - `ParallelFullParseTests`（7 件）: 2 パスで全体解決 / 順序非依存 /
+    循環でもハングしない / 全ファイルが full parse になる / 空 / キャンセル /
+    **パス 2 が forward reference を解決する（決定論的）**
+  - `ParallelParseGuardTests`（5 件）: デッドロックしない（2/4/8）/
+    前景の遅延 build 維持 / build 中のファイルが結果を失わない
+  - **ガードを外すと count=8 でデッドロック**、**パス 2 を外すと決定論的テストが
+    落ちる**ことを、どちらも実際に確認済み。
 
 ### 並列 parse は入れ子 build を禁じて解決 (確定)
 

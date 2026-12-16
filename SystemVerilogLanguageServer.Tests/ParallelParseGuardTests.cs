@@ -75,20 +75,30 @@ public class ParallelParseGuardTests : IDisposable
     }
 
     /// <summary>
-    /// Runs <paramref name="body"/> on two threads and reports whether BOTH
-    /// finished within <paramref name="timeout"/>.
+    /// Runs <paramref name="body"/> on two threads as workers of a parallel
+    /// pass, and reports whether BOTH finished within
+    /// <paramref name="timeout"/>.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Two threads, not <c>Parallel.For</c>: the deadlock is an ABBA cycle
     /// between exactly two builds, so two callers are the minimal shape that
     /// reproduces it. A <c>Parallel.For</c> may schedule both iterations onto
     /// one thread and hide the bug.
+    /// </para>
+    /// <para>
+    /// Each thread is marked with <c>BeginParallelPass</c> because that is what
+    /// the real pass does - the nested-build guard is scoped to a pass worker
+    /// (a foreground expand keeps the lazy build). Without the marking this
+    /// test would be exercising a configuration the server never runs.
+    /// </para>
     /// </remarks>
     private static bool RunOnTwoThreads(Action<int> body, TimeSpan timeout)
     {
         using CountdownEvent both = new(initialCount: 2);
         void Run(int parity)
         {
+            using IDisposable pass = InMemoryFile.BeginParallelPass();
             try { body(parity); }
             catch (Exception) { /* a per-file failure is not what this measures */ }
             finally { both.Signal(); }
