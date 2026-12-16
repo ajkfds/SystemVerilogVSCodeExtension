@@ -1813,3 +1813,16 @@
     edge 1 本につき path 1 本だった。backend (simulator 連携) が library 境界を
     path で決めている場合、`EntryPoints` の `InstancePath` に読み替える必要がある。
     これは本リポジトリ内で完結する項目 (backend は `SimulationSetup` を読む側)。
+17. **`WalkBelow` に循環検出が無い（未対処）**: インスタンスパースは key 単位
+    キャッシュで 1 回に抑えたが、**再帰そのもの**は止まらない。
+    - 再帰インスタンス (`module a; a u_a(); endmodule`) と循環
+      (`m0 → m1 → m0`) ではツリーが無限に深くなる。
+    - `WalkAllHierarchiesToLeaves` は**全ファイルを起点に歩く**ので、同じ部分木を
+      起点の数だけ辿り直す（パースはキャッシュで省けるが、再帰は走る）。
+    - 対策案: `(file, instancePath)` を訪問済み集合に入れて `WalkBelow` の先頭で
+      弾く。**パラメータが違えば `instancePath` も違う**ので、正当な別インスタンスは
+      残る。ウォーク全体で 1 つの集合を共有すれば 2 つ目の効果も得られる。
+    - **実機で症状が出ていないので未着手**（2026-12 時点）。循環設計を扱うなら必要。
+18. **`instanceParsedDocuments` のメモリ**: key 単位で 1 件なのでノード数には
+    比例しないが、`ClearInstanceParsedDocuments` はテキスト変更時にしか呼ばれ
+    ない。長寿命セッションでパラメータ違いのキーが増え続ける可能性は未評価。
