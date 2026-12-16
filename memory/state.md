@@ -1,6 +1,16 @@
 # 現在の状態
 
-- 最終更新: **LoadParse の並列化がデッドロックしていたのを修正**。
+- 最終更新: **並列 parse のデッドロックを「入れ子 build の禁止」で解決**。
+  前回は参照走査を表引きに変えて index pass のデッドロックを直したが、**フル
+  parse の並列化は同じ理由でデッドロックする**ことを実測で確認した（index pass
+  後に 2 スレッドでフル parse → 15s タイムアウト）。原因は
+  **`FindRootNamedElement` → `ParsedDocument` getter → `EnsureBuilt`** が
+  index-only ファイルを build する副作用。**名前空間引きの遅延 build は残したまま**
+  `AsyncLocal<InMemoryFile?>` で「build 中は別ファイルを build しない」ガードを
+  入れて解決（実験で 175ms に短縮）。詳細は下の
+  「並列 parse は入れ子 build を禁じて解決 (確定)」。テスト **554 件合格**、
+  `dotnet build` 0 エラー。
+- 直前: **LoadParse の並列化がデッドロックしていたのを修正**。
   初期インデックス走査を `Parallel.For` にした直後、**2 ファイルでも**止まった
   （`dotnet test` が 1400s で終わらない）。原因は **build が自分自身を再入**して
   いたこと: `BuildSymbols` の末尾の参照走査が `FindDeclarationByName` を呼び、
@@ -464,6 +474,58 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### 並列 parse は入れ子 build を禁じて解決 (確定)
+
+- **前提**: 切り離した rtleditor 側は**並列非同期 parse 前提**で設計されていた
+  (`ParseHierarchy` のワークキュー + ワーカープール + `completeIds` +
+  `cancelKey` 単位のキャンセル + 下降/上昇の 2 パス)。現行は `foreach` 逐次。
+- **実測でわかったこと（推測ではない）**:
+  | 実験 | 結果 |
+  |---|---|
+  | フル parse を 2 スレッド並列（index pass なし） | ✅ 145 ms |
+  | **index pass 後**にフル parse を 2 スレッド並列 | ❌ **15s デッドロック** |
+  | 上記 + `FindRootNamedElement` を peek 版に変更 | ✅ 175 ms |
+- **真の原因**: `ModuleInstantiation` などが
+  `DefinitionNameSpace.Get(name)` → `RegisterNameSpace.Get` →
+  `IVerilogNameSpaceFile.FindRootNamedElement` → **`ParsedDocument` getter**
+  → `EnsureBuilt` を呼ぶ。index-only ファイルは `EnsureBuilt` から見て
+  「built ではない」ので、**相手ファイルのフル parse を入れ子で起動**する。
+  互いを instantiate する 2 ファイルで ABBA デッドロック。
+  **index pass を入れた瞬間に、この経路が必ず発火するようになった**のが引き金
+  （index pass 前は引きが単に miss するので入れ子 build が起きない）。
+- **前回の分析（`GetAwaiter().GetResult()` が障壁）は誤り**。同期のまま 2 スレッドで
+  デッドロックを再現し、`FindRootNamedElement` を 1 箇所変えるだけで解消した。
+  **非同期化は原因でも解でもない**。
+- **rtleditor が踏まなかった理由**: `ParseHierarchy` に
+  `parseSemaphore` があり、**呼び出し同士を直列化**していた（ワーカー間だけ並列）。
+  つまり「無条件に並列化」ではなく、**名前空間を共有する単位で直列**にしていた。
+- **採った解決（遅延 build は残す）**: `AsyncLocal<InMemoryFile?> _buildingFile`
+  で「今 build 中のファイル」を持ち、`EnsureBuilt` / `EnsureIndexBuilt` /
+  `Rebuild` の冒頭で `MayBuildNow`（= 何も build していない or 自分自身）を判定。
+  **別ファイルの build 中は、そのファイルを build せず今持っている結果を返す**。
+  - build の外（hover / 補完 / 定義 / 展開）は**従来どおり遅延 build する**。
+  - 変わるのは**入れ子のときだけ**で、その場合外側のパスがどのみちそのファイルを
+    parse する。
+  - `AsyncLocal` にするのは `_walkToken` と同じ理由（スレッド単位だと他スレッドまで
+    「build 中」に見える）。
+  - `RunAsBuild(Action)` でスコープを張り、例外 / キャンセルでも必ず戻す。
+- **`Rebuild` は clears の前に判定する（重要）**。この関数は表を空にしてから
+  `EnsureBuilt` で埋め直すので、build を飛ばすと**空のまま残る**。
+  入れ子の呼び出しは前回の結果を読む（どのみちそう読むはずだった）。
+- **コスト**: 未 build のファイルが宣言するモジュールへの参照は、そのパスでは
+  「unfound module」になる。**2 パス目 (`RebuildIfHasErrors`) が拾う**ので最終結果は
+  同じで、解決する**時期**がずれるだけ。
+- **残っている危険（未対処）**: `Rebuild` が同じファイルを別スレッドで build 中の
+  場合、`_buildLock` を待ってから**自分で再 build** する（無駄な 2 回目）。
+  デッドロックではない。2 パス目の `RebuildIfHasErrors` を並列化するなら要対処。
+- テスト: `ParallelParseGuardTests`（5 件）
+  - `ParallelFullParse_AfterTheIndexPass_DoesNotDeadlock`（2 / 4 / 8。
+    **ガードを外すと count=8 で 20s デッドロック**することを確認済み）
+  - `ALookupOutsideABuild_StillParsesTheDeclaringFile`（遅延 build の維持）
+  - `TheFileBeingBuilt_KeepsItsParseResult`（clears の順序）
+- **教訓**: 並列化は**最小ケース（2 件）で先に回す**。`Parallel.For` は 2 反復を
+  1 スレッドに載せてバグを隠すことがあるので、**テストは明示的に 2 スレッド**で書く。
 
 ### LoadParse の並列化は build の再入でデッドロックした (確定)
 
