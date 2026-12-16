@@ -1,11 +1,17 @@
 # 現在の状態
 
-- 最終更新: **parse log の Output チャンネルを activation 時に作る**ようにした。
+- 最終更新: **parse log を `LogOutputChannel` に変えた**（`{ log: true }`）。
+  素の `createOutputChannel` は **ANSI を解釈しない**ので、SGR コードが
+  そのまま `?[38;5;203m` のように出ていた。色は **severity**（trace / debug /
+  info / warning / error）で付くので、6 つの semantic token を 5 段階へ畳んだ
+  （`success` は `info`。VS Code に success severity は無い）。
+  エスケープコードは**全廃**。テスト **542 件合格**。
+- 直前: **parse log の Output チャンネルを activation 時に作る**ようにした。
   `createOutputChannel` が遅延だったため **Output のドロップダウンに
   `SystemVerilog Parse Log` が出ていなかった**（VS Code は存在するチャンネルしか
   一覧に出さない）。`start()` を activation で呼んでチャンネルを作り、push は
   `initialize` 後に `onClientReady()` で ON にする（activation が LSP セッションを
-  強制しないように分けた）。テスト **541 件合格**。
+  強制しないように分けた）。
 - 直前: **Simulation Setup 行が「階層を末端まで parse してから」集める**ように
   なった。`BuildSimulationSetupText` が `WalkAllHierarchiesToLeaves` を
   **同期で**呼び、全 project の instance ツリーを葉まで parse してから

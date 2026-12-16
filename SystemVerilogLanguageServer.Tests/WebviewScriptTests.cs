@@ -131,6 +131,42 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// The parse log must be a <b>LogOutputChannel</b>, and must not write ANSI
+    /// escape codes.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> The log was not coloured and the escape
+    /// sequences appeared verbatim (<c>?[38;5;203m</c>). A plain
+    /// <c>createOutputChannel</c> does not interpret SGR codes at all - it prints
+    /// the characters. Only <c>createOutputChannel(name, { log: true })</c>
+    /// (a <c>LogOutputChannel</c>) is coloured, and it colours by SEVERITY.
+    /// </para>
+    /// <para>
+    /// <b>What this pins.</b> The channel is created with <c>{ log: true }</c>,
+    /// lines go through the severity method, and no <c>\u001b</c> is written -
+    /// so a future edit cannot reintroduce the escape codes.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void ParseLog_IsALogChannelAndWritesNoEscapeCodes()
+    {
+        string text = StripComments(ReadScript("parseLogView.js"));
+
+        // A LogOutputChannel: this is what makes VS Code colour the lines.
+        Assert.Contains("createOutputChannel('SystemVerilog Parse Log', { log: true })", text);
+
+        // Lines go through the severity method (error / warn / info / debug),
+        // because a LogOutputChannel has no appendLine.
+        Assert.Contains("const LEVEL", text);
+        Assert.Contains("target[level](text)", text);
+
+        // No ANSI escape codes anywhere: they would print verbatim.
+        Assert.DoesNotContain("\\u001b", text);
+        Assert.DoesNotContain("38;5;", text);
+    }
+
+    /// <summary>
     /// The renderer must build DOM safely: <c>innerHTML</c> would let a port name
     /// or a parser message inject markup.
     /// </summary>
