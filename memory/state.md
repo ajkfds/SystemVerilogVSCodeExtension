@@ -1,6 +1,12 @@
 # 現在の状態
 
-- 最終更新: **Simulation Setup 行が「階層を末端まで parse してから」集める**ように
+- 最終更新: **parse log の Output チャンネルを activation 時に作る**ようにした。
+  `createOutputChannel` が遅延だったため **Output のドロップダウンに
+  `SystemVerilog Parse Log` が出ていなかった**（VS Code は存在するチャンネルしか
+  一覧に出さない）。`start()` を activation で呼んでチャンネルを作り、push は
+  `initialize` 後に `onClientReady()` で ON にする（activation が LSP セッションを
+  強制しないように分けた）。テスト **541 件合格**。
+- 直前: **Simulation Setup 行が「階層を末端まで parse してから」集める**ように
   なった。`BuildSimulationSetupText` が `WalkAllHierarchiesToLeaves` を
   **同期で**呼び、全 project の instance ツリーを葉まで parse してから
   `SimulationSetup.Create` を走らせる。**menu を開くだけでは走らない**

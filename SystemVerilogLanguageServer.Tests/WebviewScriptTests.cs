@@ -82,6 +82,55 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// The parse-log channel must exist from ACTIVATION, not from the first
+    /// appended line.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> "SystemVerilog Parse Log" was missing from
+    /// the Output dropdown while "SystemVerilog LSP" was there. The channel was
+    /// created lazily (<c>createOutputChannel</c> ran on the first append, and
+    /// nothing was appended until the user ran the command) - and VS Code only
+    /// lists an output channel once it EXISTS, so the feature looked absent.
+    /// </para>
+    /// <para>
+    /// <b>What this pins.</b> <c>activateCore</c> calls <c>start()</c>, and
+    /// <c>start()</c> creates the channel without touching the client - so the
+    /// entry is in the dropdown before anything is logged, and activation still
+    /// does not force an LSP session into existence.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void ParseLog_ChannelIsCreatedAtActivation()
+    {
+        string extension = StripComments(ReadScript("extension.js"));
+        string view = StripComments(ReadScript("parseLogView.js"));
+
+        // The channel is created by start(), and start() runs during activation.
+        Assert.Contains("parseLogViewRef.start()", extension);
+
+        // start() must only create the channel: it must not go through the
+        // client, or activation would force an LSP session into existence.
+        int startIndex = view.IndexOf("function start()", StringComparison.Ordinal);
+        Assert.True(startIndex >= 0, "parseLogView.js must expose start()");
+        int startEnd = view.IndexOf("function onClientReady()", startIndex, StringComparison.Ordinal);
+        Assert.True(startEnd > startIndex, "onClientReady() must follow start()");
+        string startBody = view.Substring(startIndex, startEnd - startIndex);
+
+        Assert.Contains("ensureChannel()", startBody);
+        Assert.DoesNotContain("ensureClient", startBody);
+        Assert.DoesNotContain("setServerEnabled", startBody);
+
+        // And appending must not be the thing that creates it any more.
+        int handleIndex = view.IndexOf("function handleNotification(", StringComparison.Ordinal);
+        Assert.True(handleIndex >= 0);
+        int handleEnd = view.IndexOf("function show()", handleIndex, StringComparison.Ordinal);
+        Assert.True(handleEnd > handleIndex);
+        string handleBody = view.Substring(handleIndex, handleEnd - handleIndex);
+        Assert.DoesNotContain("if (!channel) return;", handleBody);
+    }
+
+    /// <summary>
     /// The renderer must build DOM safely: <c>innerHTML</c> would let a port name
     /// or a parser message inject markup.
     /// </summary>
