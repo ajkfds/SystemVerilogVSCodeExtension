@@ -1,6 +1,15 @@
 # 現在の状態
 
-- 最終更新: **`WalkBelow` に循環検出を入れた（`WalkBelow` の再帰でハングする件）**。
+- 最終更新: **Simulation Setup の `unresolved` を解消（2 パス目を追加）**。
+  `ParsedDocument.UnfoundModules` は**パース時に記録され、後で解決されても
+  消えない**（新しい parse 結果だけが置き換える）。依存より先にパースされた
+  ファイルは「unfound module」を**セッション中ずっと**報告し続け、
+  Simulation Setup がそれをそのまま表示していた。`WalkAllHierarchiesToLeaves` の
+  最後に **`ReparseUnresolved`**（unfound を持つファイルを `Rebuild`）を追加。
+  実測: 修正なしで `top.sv still reports unfound: [mid]`、修正ありで 0 件。
+  テスト **579 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「Simulation Setup の unresolved は 2 パス目で消す (確定)」。
+- 直前: **`WalkBelow` に循環検出を入れた（`WalkBelow` の再帰でハングする件）**。
   再帰インスタンス（`module a; a u_a(); endmodule`）や循環（`m0→m1→m0`）では
   **インスタンスツリーが無限**なので、深さ優先の walk が返らない。
   スタックが尽きれば **Stack overflow でプロセスが落ちる**（ガードを外すと実際に
@@ -516,6 +525,36 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### Simulation Setup の unresolved は 2 パス目で消す (確定)
+
+- **症状**: RTL Hierarchy の右クリック → Simulation → Simulation Setup(files) で
+  **`unresolved` が大量に出る**（実在するモジュールまで）。
+- **原因**: `ParsedDocument.UnfoundModules` は**パース時に記録され、後で解決されて
+  も消えない**。消えるのは**新しい parse 結果に置き換わった時だけ**。
+  依存より先にパースされたファイルは、初回パースで未登録の名前を記録し、
+  **セッション中ずっと**その一覧を保持する。`SimulationSetup` はそれをそのまま
+  表示する。
+- **walk だけでは直らない**: `WalkFileToLeaves` は `EnsureBuiltForResolve` を呼ぶが、
+  **full parse 済みのファイルには no-op**。だから walk が後から依存をパースしても、
+  先にパースされたファイルの unfound 一覧は誰も見直さない。
+- **修正**: `WalkAllHierarchiesToLeaves` の**最後**に `ReparseUnresolved` を追加。
+  全ファイルを歩き終えた後（= 全宣言が登録済み）、`UnfoundModules` を持つファイルを
+  `Rebuild()` する。**workspace parse (`ParseFiles`) の 2 パス目と同じ考え方**を、
+  順序が依存順でない walk に適用したもの。
+- **実測**: index pass なしで `top → mid → leaf` を依存順（`top` が先）に置くと、
+  修正なしで **`top.sv still reports unfound: [mid]`**、修正ありで **0 件**。
+- **`PeekParsedDocument` を使う**: `ParsedDocument` getter は build するので、
+  このパスが自分で parse を始めてしまう。
+- **本当に無いモジュールは報告され続ける**（`AReallyMissingModule_IsStillReported`）。
+  無条件にクリアすると壊れた設計を隠すので、**再パースで自然に消える**形にした。
+- テスト: `SimulationSetupUnfoundTests`（2 件）
+  - `AChain_ReportsNoUnresolvedModules`（**index pass なし**が再現条件。
+    index pass があると名前が先に登録されて unfound が出ない）
+  - `AReallyMissingModule_IsStillReported`（逆方向）
+- **注意**: `ParseEngine` は同一ファイル内で 2 パス回すが、**他ファイルの登録は
+  待たない**。だからファイル間の順序問題はエンジンでは解けず、呼び出し側の
+  2 パス目が要る。
 
 ### walk はパス上の循環で止める (確定)
 
