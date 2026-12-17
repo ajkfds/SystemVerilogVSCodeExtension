@@ -195,4 +195,136 @@ public class InstanceParseCacheTests : IDisposable
 
         Assert.Equal(2, leaf.InstanceParseCount);
     }
+
+    /// <summary>
+    /// A second walk over an unchanged design does no instance parsing at all:
+    /// the items still say "parsed" and the text has not moved.
+    /// </summary>
+    /// <remarks>
+    /// The saving <c>VerilogItem.ReparseRequested</c> exists for. Before it,
+    /// every pass re-derived the whole tree - the instance cache made each parse
+    /// cheap, but the traversal itself was the cost on a large design.
+    /// </remarks>
+    [Fact]
+    public void ASecondWalk_OverAnUnchangedDesign_ParsesNothing()
+    {
+        InMemoryProject project = CreateProject(out InMemorySystemVerilogCore core);
+        InMemoryFile leaf = Add(project, "leaf.sv", "module leaf(); endmodule\n");
+        InMemoryFile top = Add(project, "top.sv", "module top(); leaf u_a(); endmodule\n");
+
+        LspHandler.IndexFilesForTest(new[] { leaf, top }, CancellationToken.None);
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+        Assert.Equal(1, leaf.InstanceParseCount);
+
+        // Nothing changed, so the second pass has nothing to do. The parse count
+        // alone would NOT show that - the instance cache makes a repeat parse
+        // cheap - so the walked-file count is what pins the saving.
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+        Assert.Equal(1, leaf.InstanceParseCount);
+        Assert.Equal(0, core.LastWalkFileCount);
+    }
+
+    /// <summary>
+    /// "Parse All Items" walks the design again even though nothing asks for it.
+    /// </summary>
+    /// <remarks>
+    /// The escape hatch. The user reaches for it when the tree looks stale but
+    /// the flags say otherwise, so it must not depend on them.
+    /// </remarks>
+    [Fact]
+    public void ParseAllItems_IgnoresTheRequestsAndWalksAgain()
+    {
+        InMemoryProject project = CreateProject(out InMemorySystemVerilogCore core);
+        InMemoryFile leaf = Add(project, "leaf.sv", "module leaf(); endmodule\n");
+        InMemoryFile top = Add(project, "top.sv", "module top(); leaf u_a(); endmodule\n");
+
+        LspHandler.IndexFilesForTest(new[] { leaf, top }, CancellationToken.None);
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+
+        // A plain pass would skip everything (see the test above).
+        int before = leaf.InstanceParseCount;
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+        Assert.Equal(before, leaf.InstanceParseCount);
+
+        // "Parse All Items" does not.
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top,
+            CancellationToken.None, parseAllItems: true);
+        Assert.True(leaf.InstanceParseCount > before,
+            "Parse All Items must re-parse even when no item requests it");
+    }
+
+    /// <summary>
+    /// Editing a DEPENDENCY makes the next walk visit the file that instantiates
+    /// it, even though that file's own text never changed.
+    /// </summary>
+    /// <remarks>
+    /// The case that makes "skip on the file's own flag" wrong: the instance
+    /// node lives under <c>top.sv</c> but its parse comes from <c>leaf.sv</c>, so
+    /// only a global invalidation (not a per-file one) reaches it.
+    /// </remarks>
+    [Fact]
+    public void EditingADependency_WalksTheInstantiatingFileAgain()
+    {
+        InMemoryProject project = CreateProject(out InMemorySystemVerilogCore core);
+        InMemoryFile leaf = Add(project, "leaf.sv", "module leaf(); endmodule\n");
+        InMemoryFile top = Add(project, "top.sv", "module top(); leaf u_a(); endmodule\n");
+
+        LspHandler.IndexFilesForTest(new[] { leaf, top }, CancellationToken.None);
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+        Assert.Equal(1, leaf.InstanceParseCount);
+
+        // Edit ONLY the dependency: top.sv's text and flag are untouched.
+        leaf.SetText("module leaf(); leaf2 u_inner(); endmodule\n", 2);
+
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+
+        Assert.True(leaf.InstanceParseCount > 1,
+            "an edit to the dependency must make the instantiating file's tree be walked again");
+    }
+
+    /// <summary>
+    /// A file ARRIVING makes the next walk revisit the design, even though no
+    /// text changed.
+    /// </summary>
+    /// <remarks>
+    /// A module that did not exist when the tree was built may now resolve, so
+    /// the recorded "tree is current" markers are stale. Without this the tree
+    /// would keep showing "unfound module" until the user found the escape hatch.
+    /// </remarks>
+    [Fact]
+    public void AddingAFile_WalksTheDesignAgain()
+    {
+        InMemoryProject project = CreateProject(out InMemorySystemVerilogCore core);
+        InMemoryFile top = Add(project, "top.sv", "module top(); late u_late(); endmodule\n");
+
+        LspHandler.IndexFilesForTest(new[] { top }, CancellationToken.None);
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+        int firstWalk = core.LastWalkFileCount;
+        Assert.True(firstWalk > 0);
+
+        // A plain pass over an unchanged design walks nothing.
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+        Assert.Equal(0, core.LastWalkFileCount);
+
+        // Now the module it instantiates appears. Its OWN walk would happen
+        // anyway (it is a new file), so the assertion is on `top`: only the
+        // invalidation makes the pass revisit the file whose tree already
+        // claimed to be current.
+        InMemoryFile late = Add(project, "late.sv", "module late(); endmodule\n");
+        core.WalkAllHierarchiesToLeaves(
+            new List<InMemoryProject> { project }, top, CancellationToken.None);
+
+        Assert.True(core.LastWalkFileCount > 1,
+            "a new file must make the next walk revisit the OTHER files too");
+        Assert.NotNull(late);
+    }
 }

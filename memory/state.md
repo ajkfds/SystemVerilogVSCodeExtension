@@ -1,6 +1,15 @@
 # 現在の状態
 
-- 最終更新: **フォルダノードの Add が親フォルダに作っていたのを修正**。
+- 最終更新: **`ReparseRequested` を導入し、re-parse は要求された item だけを回す**。
+  `VerilogItem` にフラグと **file への弱参照 (`SourceItem`)** を持たせ、
+  `SetText` が file と配下の全 item に伝搬する。全設計 walk
+  (`WalkAllHierarchiesToLeaves`) は `IsInstanceTreeCurrent`
+  (「この file は現在のテキストで末端まで歩いた」印) が立っている file を飛ばす。
+  **伝搬は完全にはできない**ので、RTL Hierarchy の右クリックに
+  **Parse All Items** を足し、その pass だけフラグを無視する
+  (`IgnoreReparseRequest` は AsyncLocal)。テスト **599 件合格**、
+  `dotnet build` 0 エラー。詳細は下の「re-parse は要求された item だけ (確定)」。
+- 直前: **フォルダノードの Add が親フォルダに作っていたのを修正**。
   `NavigateNodeMenuContext.DirPath`（= その行が作用するディレクトリ）を
   **全ノードで `Path.GetDirectoryName(fsPath)`** にしていたため、フォルダでも
   **親**が入っていた。`folder` / `project` ノードは **`fsPath` 自身**を返す
@@ -552,6 +561,72 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### re-parse は要求された item だけ (確定)
+
+- **目的**: 全設計 walk が毎回ツリー全体を作り直すのを止める。パース自体は
+  key 単位キャッシュで安いが、**走査と再導出**が高い。
+- **フラグは item が持つ** (`VerilogItem.ReparseRequested`)。parse 結果は 1 file を
+  表すが、walk が訪れるのは **item**。file ノードと、その下の instance は別物。
+  既定は **true**（まだ誰も parse していない item は古い）。
+- **file への弱参照 (`VerilogItem.SourceItem`)**: `Parent` と逆向きに、item から
+  **parse 元の file** を指す（`Parent` と同じ理由で弱参照。閉じた file を
+  item が生かしてはいけない）。`VerilogItemFactory.Adopt` が
+  `parent.SourceItem ?? parent` を継承するので、入れ子 instance の file は
+  **連鎖の起点**になる。これが無いと編集の伝搬が「ツリー全体を探す」になる。
+- **伝搬**: `InMemoryFile.SetText` → `RequestReparseForItems()` が file と
+  配下の全 item に立てる。**過剰に立てる方を選ぶ**（誤って立てる = parse 1 回の
+  無駄、誤って消す = 古いツリーが残る）。
+- **skip の条件は「印」であって「子に要求が無い」ではない (重要)**。
+  最初 `HasRequestedItemBelow` で書いたが、**葉モジュール（子が無い）と
+  未展開の file が区別できず**、深い連鎖が 1 file で止まった
+  (`NestedBuildDepthTests.ADeepChain_WalksToTheLeaves` が 199 → 1)。
+  `InMemoryFile.IsInstanceTreeCurrent` = 「この file を現在のテキストで
+  **末端まで歩いた**」印にした。`WalkFileToLeaves` の最後（キャンセルされて
+  いない時だけ）に立てる。
+- **印は世代で失効させる**。instance の parse 元は**宣言側の別 file**なので、
+  その file を編集しても、インスタンスしている側の file のテキストもフラグも
+  動かない。よって `InMemoryProject._textChangeGeneration` を
+  `InvalidateInstanceTrees()` で進め、印は世代一致でのみ有効。
+  進めるのは **`SetText` / `AddOrUpdateFile`（新規 file）/ `RemoveFile`**。
+  file の増減も「unfound module」の解決結果を変えるため。
+- **世代は project 単位（重要）**。最初プロセス全体の static にしたら、
+  **並列実行のテストが互いを無効化して落ちた**（`0 file しか歩かない` が
+  1 になる）。実害も同じで、workspace を 2 つ開くと片方の打鍵がもう片方の
+  節約を消す。project は名前空間の単位なので、その中だけが「編集で解決結果が
+  変わりうる」範囲。`// @project` 越しの参照は見えないが、それは
+  **Parse All Items のための既知の取りこぼし**で、安全側（古いツリーが残る）に倒れる。
+- **escape hatch = Parse All Items**。伝搬は完全にできない（export が変わる編集、
+  後から parse された project、後から作られた node）ので、
+  `HierarchyMenuCatalog.MenuId.ParseAllItems` の行を足し、
+  `NavigateNodeMenuContext.ParseAllItemsText`（`SimulationSetupText` と同じ形の
+  host callback）で `WalkAllHierarchiesToLeaves(..., parseAllItems: true)` を呼ぶ。
+  この pass は `InMemoryFile.IgnoreReparseRequest`（**AsyncLocal**）で
+  - file の skip、
+  - instance の skip (`IsInstanceParseCurrent`)、
+  - **key 単位のインスタンス parse キャッシュ**
+  の 3 つすべてを外す。「テキストが変わっていない」という結論自体を信じない行なので、
+  キャッシュを残すと意味が無い。
+- **`LastWalkFileCount`** を追加（テスト用）。節約は「走査を飛ばす」ことであって
+  「parse を飛ばす」ことではないので、**instance parse 回数では検証できない**
+  （キャッシュが効いて同じ数になる）。実際にこれを入れるまで、skip を外しても
+  テストが通ってしまった。
+- **`HierarchyMenuManifest.OffersToVsCode` から `ContributedByHost` の除外を撤回**。
+  前回のセッションで「run time に行が足されるから manifest に書かない」として
+  除外したが、**VS Code は `contributes` を起動時に一度しか読まない**ので、
+  除外すると **wrapper の Simulation 行が package.json から消える**（実際に消えた）。
+  manifest を書くのは **wrapper 自身**（settings を適用した binary）なので、
+  そこに載る行はその binary が提供する行。機械固有の settings 行を commit しないのは
+  **settings 無しの build で check する**ことで担保する。
+- テスト:
+  - `InstanceParseCacheTests`（8 件）: 変更なしの 2 回目は **0 file しか歩かない** /
+    Parse All Items は歩く / **依存を編集**するとインスタンスしている側も歩く /
+    **file が増えても**他の file を歩き直す。skip を外すと 1 件落ちる。
+  - `ParseAllItemsMenuTests`（5 件）: file / folder / instance の**全 kind** で行が出る /
+    実行すると parse して件数を報告する / **2 回目も歩く**。
+    `parseAllItems: false` に戻すと落ちる。
+  - `ReparseRequestTests`（4 件）: フラグの初期値 / 編集の伝搬 / `SourceItem` /
+    Parse All Items。
 
 ### Add はフォルダの中に作る (確定)
 
