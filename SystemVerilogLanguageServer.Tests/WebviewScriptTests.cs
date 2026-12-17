@@ -895,6 +895,45 @@ public class WebviewScriptTests
         Assert.Contains("node.labelStyle", client);
     }
 
+    /// <summary>
+    /// Clicking a node re-parses its file, whether the node has children or not.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported difference:</b> clicking a Verilog FILE re-parsed,
+    /// clicking a module INSTANCE did not. A file node is a leaf; an instance
+    /// has children, so VS Code EXPANDS it on click and does not necessarily
+    /// change the selection. <c>onDidChangeSelection</c> alone therefore catches
+    /// the leaves and misses the instances, and <c>TreeItem.command</c> does not
+    /// run for a node VS Code just toggled.
+    /// </para>
+    /// <para>
+    /// Both paths must drive the same action, so this pins the expand listener
+    /// and that the two share one implementation rather than drifting apart.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Hierarchy_ReparsesOnExpand_AsWellAsOnSelection()
+    {
+        string text = StripComments(ReadScript("hierarchy.js"));
+
+        // The selection path (leaf nodes) ...
+        Assert.Contains("onDidChangeSelection", text);
+        // ... and the expand path (nodes with children), which is what a module
+        // instance click goes through.
+        Assert.Contains("onDidExpandElement", text);
+
+        // Both must reach the SAME action: a second copy would drift, and the
+        // original bug is exactly one path being wired and the other not.
+        int calls = System.Text.RegularExpressions.Regex.Matches(
+            text, @"await revealAndReparse\(").Count;
+        Assert.True(calls >= 2,
+            "both the selection and the expand handler must call revealAndReparse, found " + calls);
+
+        // And that action is the one that re-parses.
+        Assert.Contains("reparseAndRefresh(", text);
+    }
+
     // ------------------------------------------------------------------
     // bracket counting (regex / template literals aware)
     // ------------------------------------------------------------------

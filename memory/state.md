@@ -1,6 +1,14 @@
 # 現在の状態
 
-- 最終更新: **Simulation Setup の `unresolved` を解消（2 パス目を追加）**。
+- 最終更新: **module instance クリックでも reparse が走るようにした（クライアント）**。
+  `onDidChangeSelection` **だけ**では module instance を取りこぼす。
+  ファイルノードは**葉**なのでクリックで選択が変わり発火するが、instance は
+  **子を持つ**ので VS Code は**展開**し、選択が変わらないことがある。
+  `TreeItem.command` も expandable ノードでは実行されない。
+  `onDidExpandElement` を追加し、両方から**同じ `revealAndReparse`** を呼ぶ。
+  テスト **580 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「クリックは selection と expand の両方で拾う (確定)」。
+- 直前: **Simulation Setup の `unresolved` を解消（2 パス目を追加）**。
   `ParsedDocument.UnfoundModules` は**パース時に記録され、後で解決されても
   消えない**（新しい parse 結果だけが置き換える）。依存より先にパースされた
   ファイルは「unfound module」を**セッション中ずっと**報告し続け、
@@ -525,6 +533,30 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### クリックは selection と expand の両方で拾う (確定)
+
+- **症状**: RTL Hierarchy で **Verilog file をクリックすると reparse が走る**が、
+  **module instance をクリックしても走らない**。
+- **原因**: クライアントが `view.onDidChangeSelection` **だけ**で駆動していた。
+  - **file ノードは葉**なので、クリックで選択が変わり発火する。
+  - **instance は子を持つ**ので、VS Code はクリックで**展開**する。展開は
+    選択を変えないことがある（特に既に選択済みのノード）ので発火しない。
+  - `TreeItem.command` も**expandable ノードでは実行されない**（VS Code が
+    トグルを優先する）。既存コメントにも書いてあったが、
+    `onDidChangeSelection` で足りるという前提が誤りだった。
+- **サーバ側は正常**: `rtl/reparse` は `instancePathSegments` / `parentUri` を
+  受けて `RebuildAsInstance` を呼ぶ実装が既にある。**クライアントが送って
+  いなかっただけ**。
+- **修正**: `view.onDidExpandElement` を追加し、**両方から同じ
+  `revealAndReparse(node)`** を呼ぶ。処理を 2 つ書くと片方だけ直る事故になる
+  （今回のバグがまさにそれ）。
+- **collapse は拾わない**: 折りたたみは宣言へのクリックではない。
+- テスト: `WebviewScriptTests.Hierarchy_ReparsesOnExpand_AsWellAsOnSelection`
+  - `onDidChangeSelection` と `onDidExpandElement` の**両方**があること
+  - `await revealAndReparse(` の呼び出しが **2 箇所以上**あること
+  - その先が `reparseAndRefresh` であること
+  - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
 
 ### Simulation Setup の unresolved は 2 パス目で消す (確定)
 
