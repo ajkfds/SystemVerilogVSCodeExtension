@@ -1,6 +1,17 @@
 # 現在の状態
 
-- 最終更新: **module instance クリックでも reparse が走るようにした（クライアント）**。
+- 最終更新: **include が workspace root を跨ぐのを止めた + `hasChildren` の未パース扱い**。
+  1. `ResolveIncludeSourceFile` が **project が持つ全 root** を舐めていたため、
+     `B/b.sv` の `` `include "defs.vh" `` が **`A/defs.vh` を拾っていた**
+     （1 project が複数 root を持つ multi-root workspace で発生）。
+     パース中だけ**起点ファイルの root** に限定（`AsyncLocal`）。
+  2. ついでに **`hasChildren` が未パースを「子なし」と答えていた**のを修正。
+     展開矢印が消えて、その階層を開けなくなる。
+  テスト **582 件合格**（既知のフレーキー
+  `ExpandBeforeBackgroundParseFinishes_ShowsInstances` も解消）、
+  `dotnet build` 0 エラー。
+  詳細は下の「include は起点ファイルの root 内だけ」「未パースは子なしではない」。
+- 直前: **module instance クリックでも reparse が走るようにした（クライアント）**。
   `onDidChangeSelection` **だけ**では module instance を取りこぼす。
   ファイルノードは**葉**なのでクリックで選択が変わり発火するが、instance は
   **子を持つ**ので VS Code は**展開**し、選択が変わらないことがある。
@@ -533,6 +544,50 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### include は起点ファイルの root 内だけ (確定)
+
+- **症状**: `` `include `` が **project を跨いで参照できてしまう**。
+- **原因**: 1 つの `InMemoryProject` が**複数の `WorkspaceRoots`** を持てる
+  （multi-root workspace で folder を同じ project に足した時）。
+  `GetProjectRelativePath` が**全 root を走査**するので、
+  `B/b.sv` の `` `include "defs.vh" `` が **`A/defs.vh` を「相対パス defs.vh」として
+  一致**させていた。**project-relative path は 1 つの root の中でしか一意でない**。
+- **実測**: `A/defs.vh` と `B/b.sv`（`` `include "defs.vh" ``）を 1 project に置くと
+  `source=A/defs.vh` に解決された。修正後は `IncludeFiles=0` + `illegal file`。
+- **修正**: `ResolveIncludeSourceFile` を**起点ファイルの root 内**に限定する。
+  - 起点 root は `InMemoryProject.GetOwningRoot(absolutePath)`。
+    **最も深い root が勝つ**（入れ子 root があるため）。
+  - パース中だけ有効にするので `AsyncLocal<string?> _includeRoot`
+    （`InMemoryProject.BeginIncludeRoot`）。`BuildSymbols` の冒頭で張る。
+    複数ファイルが並列にパースされるのでフィールドでは駄目。
+  - root が null（パース外）なら**絞らない**。何も基準が無い状態で全 include を
+    拒否する方が害が大きい。
+- テスト: `CrossRootIncludeTests`（2 件）
+  - `AnInclude_DoesNotCrossRoots`（**root 絞りを外すと落ちる**ことを確認済み）
+  - `AnInclude_InTheSameRoot_StillResolves`（**逆方向**。両 root に同名の
+    `defs.vh` を置き、**B 側が選ばれる**こと。絞り先を間違えると落ちる）
+
+### 未パースは「子なし」ではない (確定)
+
+- **症状**: `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances`
+  が**並列実行で頻繁に落ちる**（単独では必ず合格）。
+  `hasChildren` が false になり、展開矢印が出ない。
+- **原因**: `HasTreeNodeChildren` が
+  - `InstancedBuildingBlock` が null → `return false`
+  - `InstancedBuildingBlock` はあるが body 未パース → `HasResolvableChildInstantiation`
+    が 0 件を返す → false
+
+  どちらも**「まだ分からない」を「子が無い」と答えていた**。
+  背景パースが依存に追いつく前は普通の状態なので、クリック直後の一覧で
+  **展開矢印が消える**。**並列化で背景パースのタイミングが変わり頻度が上がった**。
+- **修正**: 未解決 / body 未パースは **true**（expandable）を返す。
+  これは `HasHierarchyChildren` が **file に対して既にやっている規則**と同じ
+  （未パースの body は expandable と答え、展開が parse のきっかけになる）。
+  - `IsBuildingBlockBodyParsed(block)` が `IsIndexOnly` を見る。
+    **index parse も parse 結果を持つ**ので、「結果があるか」では判定できない。
+- **副作用（正しい）**: 本当に子が無い未パースのノードも矢印が出る。
+  展開すると空の階層が出るだけで、**開けなくなるより良い**。
 
 ### クリックは selection と expand の両方で拾う (確定)
 
