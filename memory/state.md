@@ -1,6 +1,15 @@
 # 現在の状態
 
-- 最終更新: **インスタンスパースの key 単位キャッシュを読むようにした（重大）**。
+- 最終更新: **`WalkBelow` に循環検出を入れた（`WalkBelow` の再帰でハングする件）**。
+  再帰インスタンス（`module a; a u_a(); endmodule`）や循環（`m0→m1→m0`）では
+  **インスタンスツリーが無限**なので、深さ優先の walk が返らない。
+  スタックが尽きれば **Stack overflow でプロセスが落ちる**（ガードを外すと実際に
+  落ちることを確認済み）。修正は**現在のパス上の identity 集合**
+  （`IVerilogTreeNode.InstanceKey` = path + module + overrides）で、
+  **同じ identity が祖先に居たら降りない**。兄弟の重複インスタンスは通る。
+  テスト **577 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「walk はパス上の循環で止める (確定)」。
+- 直前: **インスタンスパースの key 単位キャッシュを読むようにした（重大）**。
   `instanceParsedDocuments` は**書かれていたが読まれていなかった** —
   `ParseInstanceNode` が毎回 `ParseInstanceAsync` を呼び、同じ内容をノードごとに
   再パースしていた。rtleditor の設計（`ParsedDocument.KeyGenerator` =
@@ -507,6 +516,42 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### walk はパス上の循環で止める (確定)
+
+- **症状**: `WalkBelow(...)` のフレームが延々続いてハングする（ユーザー報告の
+  スタックトレース）。スタックが尽きれば **Stack overflow でプロセスが落ちる**。
+- **原因**: **インスタンスツリーが無限**になりうる。SystemVerilog は
+  再帰インスタンスを許す:
+  - 直接: `module a; a u_a(); endmodule`
+  - 連鎖: `m0 → m1 → m0`
+  再帰モジュールは**パラメータ化した深さの構造を作る正規の手法**なので、
+  パーサが通すのは正しい。`WalkBelow` は深さ優先で無条件に再帰するため止まらない。
+- **パースの問題ではない**: key 単位キャッシュにより**パースは 1 回**で済む。
+  これは**走査**の問題。
+- **修正**: `HashSet<string> ancestors` を持ち回り、
+  **現在のパス上の identity** が既にあれば降りない。
+  - identity は `IVerilogTreeNode.InstanceKey`（= path + module + overrides）。
+    `ParsedDocument.KeyGenerator` と同じものなので、**「同じ内容 = 同じ
+    identity」**という既存の規則をそのまま使う。
+  - **パス上だけ**（全訪問済みではない）。兄弟で同じモジュールを 2 回
+    instantiate するのは正常で、**2 回とも歩く必要がある**。
+  - `try/finally` で `Remove` するので、戻った後は兄弟に影響しない。
+  - ノードが instance でない場合は `RelativePath + "|" + Name` にフォールバック。
+- **再帰が正当に停止する場合を切らない**: パラメータが毎段変わる再帰
+  （`a #(.N(2))` → `a #(.N(1))`）は **identity が違う**ので歩き続ける。
+  切るのは**完全一致の繰り返し**（= 本当に無限な instantiation）だけ。
+- **実測**: ガードを外すと
+  `Stack overflow at WalkNodeIdentity → InstanceKey → KeyGenerator` で
+  **テストホストが落ちる**（= 報告された症状と一致）。入れると 4 件とも完走。
+- テスト: `RecursiveWalkTests`（4 件）
+  - `ASelfInstantiatingModule_WalkReturns`（`module a; a u_self(); endmodule`）
+  - `ATwoModuleCycle_WalkReturns`（`m0 → m1 → m0`）
+  - `ASiblingInstantiationOfTheSameModule_IsStillWalked`（**逆方向**。全訪問済み
+    集合だとこれが落ちる）
+  - `ABoundedRecursion_IsWalkedToItsEnd`（パラメータが縮む再帰を切らないこと）
+- **注意**: 走査は**専用スレッド**で回している。スタックオーバーフローは
+  プロセスを巻き込むので、テストホストごと落ちないようにするため。
 
 ### インスタンスパースは key 単位でキャッシュする (確定)
 
@@ -1813,16 +1858,12 @@
     edge 1 本につき path 1 本だった。backend (simulator 連携) が library 境界を
     path で決めている場合、`EntryPoints` の `InstancePath` に読み替える必要がある。
     これは本リポジトリ内で完結する項目 (backend は `SimulationSetup` を読む側)。
-17. **`WalkBelow` に循環検出が無い（未対処）**: インスタンスパースは key 単位
-    キャッシュで 1 回に抑えたが、**再帰そのもの**は止まらない。
-    - 再帰インスタンス (`module a; a u_a(); endmodule`) と循環
-      (`m0 → m1 → m0`) ではツリーが無限に深くなる。
-    - `WalkAllHierarchiesToLeaves` は**全ファイルを起点に歩く**ので、同じ部分木を
-      起点の数だけ辿り直す（パースはキャッシュで省けるが、再帰は走る）。
-    - 対策案: `(file, instancePath)` を訪問済み集合に入れて `WalkBelow` の先頭で
-      弾く。**パラメータが違えば `instancePath` も違う**ので、正当な別インスタンスは
-      残る。ウォーク全体で 1 つの集合を共有すれば 2 つ目の効果も得られる。
-    - **実機で症状が出ていないので未着手**（2026-12 時点）。循環設計を扱うなら必要。
+17. ~~`WalkBelow` に循環検出が無い~~ → **完了**。パス上の identity で止める。
+    詳細は「walk はパス上の循環で止める (確定)」。
+    残る最適化: `WalkAllHierarchiesToLeaves` は**全ファイルを起点に歩く**ので、
+    同じ部分木を起点の数だけ辿り直す（パースはキャッシュで省けるが、再帰は走る）。
+    **ウォーク全体で 1 つの訪問済み集合を共有**すれば減らせるが、
+    パス上の集合とは別物なので、混同しないこと（共有すると兄弟が飛ぶ）。
 18. **`instanceParsedDocuments` のメモリ**: key 単位で 1 件なのでノード数には
     比例しないが、`ClearInstanceParsedDocuments` はテキスト変更時にしか呼ばれ
     ない。長寿命セッションでパラメータ違いのキーが増え続ける可能性は未評価。
