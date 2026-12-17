@@ -1,6 +1,14 @@
 # 現在の状態
 
-- 最終更新: **include が workspace root を跨ぐのを止めた + `hasChildren` の未パース扱い**。
+- 最終更新: **フォルダノードの Add が親フォルダに作っていたのを修正**。
+  `NavigateNodeMenuContext.DirPath`（= その行が作用するディレクトリ）を
+  **全ノードで `Path.GetDirectoryName(fsPath)`** にしていたため、フォルダでも
+  **親**が入っていた。`folder` / `project` ノードは **`fsPath` 自身**を返す
+  `ResolveMenuDirPath` を追加（`LspHandler.HierarchyMenu.cs` の 2 箇所 +
+  `LspHandler.Ui.cs`）。file / instance は従来どおり親。
+  テスト **586 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「Add はフォルダの中に作る (確定)」。
+- 直前: **include が workspace root を跨ぐのを止めた + `hasChildren` の未パース扱い**。
   1. `ResolveIncludeSourceFile` が **project が持つ全 root** を舐めていたため、
      `B/b.sv` の `` `include "defs.vh" `` が **`A/defs.vh` を拾っていた**
      （1 project が複数 root を持つ multi-root workspace で発生）。
@@ -544,6 +552,33 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### Add はフォルダの中に作る (確定)
+
+- **症状**: RTL Hierarchy のフォルダノードを右クリック → Add でファイルを足すと、
+  **そのフォルダの下ではなく親**に作られる。
+- **原因**: `NavigateNodeMenuContext.DirPath`（= その行が作用するディレクトリ）を
+  **全ノードで `Path.GetDirectoryName(fsPath)`** にしていた。フォルダにとっての
+  `GetDirectoryName` は**親**なので、フォルダを右クリックしても親が対象になった。
+  該当箇所は **3 つ**（`LspHandler.HierarchyMenu.cs` の `rtl/hierarchyMenu` と
+  `rtl/hierarchyMenuInvoke`、`LspHandler.Ui.cs` の `BuildNodeMenuContext`）。
+  **1 つ直しても他が残る**（ファイルを分けて持っているため）。
+- **修正**: `ResolveMenuDirPath(kind, fsPath)` を追加し、
+  `folder` / `project` は **`fsPath` 自身**、それ以外は親を返す。
+  `NavigateNodeMenuContext.KindFromName` が返す名前で判定している。
+- **file / instance は従来どおり親**: ファイルの中には作れないので隣に置く。
+- テスト: `HierarchyMenuCreatePathTests`（4 件）
+  - `CreateFile_OnAFolder_GoesInsideIt`（**報告そのもの**）
+  - `CreateFile_OnAFile_GoesBesideIt`（**逆方向**。全部フォルダ扱いにすると
+    `<root>/top.sv/newfile` という不正なパスになる）
+  - `CreateFile_OnANestedFolder_GoesInsideThatFolder`（深いフォルダ。
+    最上位だけ特別扱いする修正を弾く）
+  - `CreateFolder_OnAFolder_GoesInsideIt`（**別の行**。同じ `DirPath` を通るので、
+    ファイル側だけ直すと残る）
+  - **判定を外すと 3 件落ちる**ことを確認済み。
+- **メニュー id は `MenuId.*` の値**（`"addBlankFile"` / `"addFolder"`）。
+  `"createFile"` は **ActionKind の名前**で、id として渡すと
+  `unknown menu entry` になる。テストを書くときの注意。
 
 ### include は起点ファイルの root 内だけ (確定)
 
