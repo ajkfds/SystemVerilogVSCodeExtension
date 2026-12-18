@@ -1,6 +1,16 @@
 # 現在の状態
 
-- 最終更新: **`ReparseRequested` を導入し、re-parse は要求された item だけを回す**。
+- 最終更新: **Project Node を常に出す + expand を 2 段階にした**。
+  1. 単一 folder の workspace では top level が**そのフォルダの中身**になり、
+     Project Node が出ていなかった（複数 folder の時だけ出ていた）。
+     `BuildRootNodes` を切り出し、**root が 1 つでも必ず project node を出す**。
+  2. RTL Hierarchy の expand が**長い parse を待って**何も起きないように見えていた。
+     listing は**既にある parse 結果から即答**し、parse は後から走らせて
+     `rtl/hierarchyInvalidated` で押し直す。
+  テスト **604 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「Project Node は常に出す (確定)」
+  「expand は即答して parse は後から (確定)」。
+- 直前: **`ReparseRequested` を導入し、re-parse は要求された item だけを回す**。
   `VerilogItem` にフラグと **file への弱参照 (`SourceItem`)** を持たせ、
   `SetText` が file と配下の全 item に伝搬する。全設計 walk
   (`WalkAllHierarchiesToLeaves`) は `IsInstanceTreeCurrent`
@@ -561,6 +571,60 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### Project Node は常に出す (確定)
+
+- **症状**: folder を 1 つだけ workspace に load すると、RTL Hierarchy に
+  **Project Node が出ない**（複数 folder の時は出る）。
+- **原因**: `BuildWorkspaceNodes` / `BuildFolderNodes` に
+  **「root が 1 つなら中身を直接並べる」**という特例があった。
+  複数 root の時だけ root をノードにしていた。
+- **修正**: `BuildRootNodes` に切り出し、**root が 1 つでも必ず project node を出す**。
+  ノードは `Kind = Folder` + `Icon = "project"` のまま
+  （**実体は directory** なので、展開・Add など folder 系の挙動はそのまま効く。
+  見分けるのは icon だけ = editor の ProjectNode / FolderNode と同じ区別）。
+- **テストの直し方**: 「top level = workspace の中身」を前提にしていた 20 件は
+  `QueryProjectContents`（**server が発行した token で project node を降りる**）
+  に置き換えた。テストが前提を組むのではなく、実プロトコルを辿る形にしてある。
+  `Query` に `expandToken` の受け口を足した（テストが組めない token を通すため）。
+- 新規: `SingleFolderWindow_ShowsItsProjectNode`（1 root でも project node が 1 つ出て、
+  展開すると中身が並ぶ）。
+
+### expand は即答して parse は後から (確定)
+
+- **症状**: Verilog file / module instance を expand しても、
+  **長時間 parse が走っている間 node が更新されない**（何も起きないように見える）。
+- **原因**: `GetHierarchyChildren` が先頭で `EnsureBuiltForResolve()` を呼び、
+  index-only の file を**フル parse に昇格**させていた。instance はさらに
+  `ParseInstanceItem` で**パラメータ override 付きの parse** を待つ。
+  どちらも listing の応答前に走るので、**応答が parse の完了に縛られていた**。
+- **修正は 2 段階**:
+  1. **即答**: listing は
+     `GetHierarchyChildrenFromCurrentParse`（= `parseIfNeeded: false`）を使い、
+     **既にある parse 結果だけ**から子を作る。index parse でも
+     **building block の名前**は分かるので、file の第 1 レベルは即座に出る。
+  2. **後追い**: 応答後に `ScheduleLevelParse` →
+     `ReparseLevelInBackground` が `MaterializeHierarchyLevel`
+     （= listing と同じ builder）で parse し、`PresentationChanged` →
+     `rtl/hierarchyInvalidated` でクライアントが取り直す。
+- **`VerilogTreeUpdater.Update` に `parseIfNeeded` を追加**。
+  `false` のとき `ParseIfNeeded` を呼ばない（= parse を始めない）。
+- **instance レベルは 1 回目は空**。それが正しい: 空を即刻返し、parse 後に
+  本当の子が push される。**「待ってから返す」より「空でも即返す」**が要件。
+- **`WaitForPendingLevelParses`** を追加（テスト用）。expand が 2 段階になったので、
+  テストは「1 回目で parse が始まる → 待つ → 2 回目で本当のレベル」を踏む。
+  実クライアントは `rtl/hierarchyInvalidated` で取り直すので、これは
+  **通知 sender を持たないテストのための待ち合わせ**。
+- **テスト**: `HierarchyExpandTwoPhaseTests`（4 件）
+  - `ExpandingAFile_AnswersBeforeTheInstanceLevelIsParsed`
+  - `AnInstanceLevel_IsEmptyFirst_ThenFilledInByTheFollowUpParse`
+    （**同期実装に戻すと落ちる**ことを確認済み）
+  - `Expanding_DoesNotWaitForALargeModuleParse`（4000 行の module。
+    **待つ実装だと 479 ms / 待たない実装だと 0 ms** を実測。固定の ms 予算ではなく
+    **「parse に要した時間との比」**で判定するので、マシン速度に依存しない）
+  - `TheFollowUpParse_IsWhatFillsInTheLevel`（**parse を飛ばす実装**を弾く）
+  - 既存テスト 7 件は「1 回目 → 待つ → 2 回目」に直した。**直さないと落ちる**
+    ので、この 2 段階が実際に効いていることの証拠になっている。
 
 ### re-parse は要求された item だけ (確定)
 

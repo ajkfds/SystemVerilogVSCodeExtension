@@ -94,7 +94,7 @@ public class WorkspaceHierarchyTests : IDisposable
             handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
         }
 
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement result = QueryProjectContents(handler);
         Assert.Equal(new[] { "top.sv" }, Labels(result, "file"));
     }
 
@@ -112,7 +112,15 @@ public class WorkspaceHierarchyTests : IDisposable
         JsonElement root = doc.RootElement;
 
         string? expandToken = null;
-        if (root.TryGetProperty("folderPath", out JsonElement folder)
+        if (root.TryGetProperty("expandToken", out JsonElement given)
+            && given.ValueKind == JsonValueKind.String)
+        {
+            // A token the SERVER issued, echoed back verbatim - exactly what the
+            // client does. Tests that descend through the project node need this
+            // (the token carries the project id, which the test cannot build).
+            expandToken = given.GetString();
+        }
+        else if (root.TryGetProperty("folderPath", out JsonElement folder)
             && folder.ValueKind == JsonValueKind.String)
         {
             expandToken = ExpandToken.ForFolder(folder.GetString() ?? string.Empty);
@@ -164,6 +172,40 @@ public class WorkspaceHierarchyTests : IDisposable
     private static JsonElement QueryTop(LspHandler handler) => Query(handler, new { });
 
     /// <summary>
+    /// The contents of the workspace's project node.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The top level of the tree is the set of PROJECTS - one node per workspace
+    /// root, even when there is only one root (see <c>LspHandler.BuildRootNodes</c>).
+    /// A single-folder window used to list that folder's children directly, so
+    /// "the top level" and "the project's contents" were the same thing; they no
+    /// longer are.
+    /// </para>
+    /// <para>
+    /// Most tests below are about the workspace's FILES (what is listed, what is
+    /// skipped, what a file expands to), not about the project node, so they
+    /// descend one level. The descent goes through the token the SERVER issued,
+    /// so these tests still drive the real protocol.
+    /// </para>
+    /// </remarks>
+    private static JsonElement QueryProjectContents(LspHandler handler)
+    {
+        JsonElement project = ProjectNode(QueryTop(handler));
+        return Query(handler, new { expandToken = project.GetProperty("expandToken").GetString() });
+    }
+
+    /// <summary>The single project node in a top-level result.</summary>
+    private static JsonElement ProjectNode(JsonElement top)
+    {
+        foreach (JsonElement node in top.GetProperty("nodes").EnumerateArray())
+        {
+            if (node.GetProperty("icon").GetString() == "project") return node;
+        }
+        throw new InvalidOperationException("the top level has no project node");
+    }
+
+    /// <summary>
     /// Sends <c>rtl/hierarchy</c> with the parameters verbatim, without the
     /// readable-parameter translation <see cref="Query"/> performs.
     ///
@@ -203,6 +245,47 @@ public class WorkspaceHierarchyTests : IDisposable
     }
 
     /// <summary>
+    /// A single-folder window still shows its PROJECT node at the top level.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The reported symptom: with several folders open the tree began with a node
+    /// per folder, but with ONE folder open it began with that folder's contents
+    /// and the project itself was invisible. The tree's top level means "the
+    /// projects of this workspace", so it has to be the same shape either way.
+    /// </para>
+    /// <para>
+    /// The node is a folder with the "project" icon: it IS a directory (so every
+    /// folder-shaped behaviour already works on it), and the icon is what tells
+    /// it apart from an ordinary sub-directory - the same distinction the editor
+    /// draws between its ProjectNode and FolderNode.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void SingleFolderWindow_ShowsItsProjectNode()
+    {
+        File.WriteAllText(Path.Combine(_root, "top.sv"), "module top; endmodule\n");
+
+        LspHandler handler = CreateInitializedHandler();
+        JsonElement top = QueryTop(handler);
+
+        // exactly one node, and it is the project
+        JsonElement project = Assert.Single(top.GetProperty("nodes").EnumerateArray());
+        Assert.Equal(Path.GetFileName(_root), project.GetProperty("label").GetString());
+        Assert.Equal("project", project.GetProperty("icon").GetString());
+        Assert.Equal("folder", project.GetProperty("kind").GetString());
+        // it is a folder node for every folder-shaped behaviour, so the Add rows
+        // and the folder expansion keep working on it
+        Assert.Equal("rtlFolder", project.GetProperty("contextValue").GetString());
+        Assert.True(project.GetProperty("hasChildren").GetBoolean());
+        Assert.False(string.IsNullOrEmpty(project.GetProperty("expandToken").GetString()));
+
+        // and expanding it lists the workspace, exactly like the old top level
+        JsonElement contents = QueryProjectContents(handler);
+        Assert.Equal(new[] { "top.sv" }, Labels(contents, "file"));
+    }
+
+    /// <summary>
     /// A client reports the same folder through both rootUri and
     /// workspaceFolders. The root must be registered once, otherwise every root
     /// is listed once per duplicate report.
@@ -226,10 +309,13 @@ public class WorkspaceHierarchyTests : IDisposable
             handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
         }
 
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
-        // single root: its contents are listed directly, not a root node
+        JsonElement result = QueryProjectContents(handler);
         Assert.Equal(new[] { "top.sv" }, Labels(result, "file"));
         Assert.Equal(new[] { "src" }, Labels(result, "folder"));
+
+        // ... and the root itself is listed exactly ONCE, as the project node.
+        JsonElement top = QueryTop(handler);
+        Assert.Equal(new[] { Path.GetFileName(_root) }, Labels(top, "folder"));
     }
 
     private static string[] Labels(JsonElement result, string kind)
@@ -252,7 +338,7 @@ public class WorkspaceHierarchyTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "src", "rtl", "leaf.sv"), "module leaf; endmodule\n");
 
         LspHandler handler = CreateInitializedHandler();
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement result = QueryProjectContents(handler);
 
         Assert.Equal(new[] { "src" }, Labels(result, "folder"));
         Assert.Equal(new[] { "top.sv" }, Labels(result, "file"));
@@ -279,7 +365,7 @@ public class WorkspaceHierarchyTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "top.sv"), "module top; endmodule\n");
 
         LspHandler handler = CreateInitializedHandler();
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement result = QueryProjectContents(handler);
 
         // the tree mirrors the project layout (NavigateView), so the ordinary
         // "build" folder is listed - but the build output directory inside it
@@ -305,7 +391,7 @@ public class WorkspaceHierarchyTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, "docs"));
 
         LspHandler handler = CreateInitializedHandler();
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement result = QueryProjectContents(handler);
 
         Assert.Equal(new[] { "docs", "src" }, Labels(result, "folder"));
         Assert.Equal(new[] { "notes.txt", "README.md", "top.sv" }, Labels(result, "file"));
@@ -348,11 +434,18 @@ public class WorkspaceHierarchyTests : IDisposable
         Assert.Equal(new[] { "u_mid" }, Labels(level0, "instance"));
         Assert.True(level0.GetProperty("nodes")[0].GetProperty("hasChildren").GetBoolean());
 
-        // second level: u_leaf inside u_mid
+        // second level: u_leaf inside u_mid. The instance level is parsed AFTER
+        // the request answered (see the two-step expand), so the first call
+        // starts that parse; wait for it and ask again, which is what the client
+        // does when rtl/hierarchyInvalidated arrives.
+        Query(handler, new { uri, nodePath = new[] { 0 } });
+        Core(handler).WaitForPendingLevelParses();
         JsonElement level1 = Query(handler, new { uri, nodePath = new[] { 0 } });
         Assert.Equal(new[] { "u_leaf" }, Labels(level1, "instance"));
 
         // third level: leaf has no instances
+        Query(handler, new { uri, nodePath = new[] { 0, 0 } });
+        Core(handler).WaitForPendingLevelParses();
         JsonElement level2 = Query(handler, new { uri, nodePath = new[] { 0, 0 } });
         Assert.Empty(Labels(level2, "instance"));
     }
@@ -392,7 +485,7 @@ public class WorkspaceHierarchyTests : IDisposable
         LspHandler handler = CreateInitializedHandler();
 
         // top level -> the top.sv file node
-        JsonElement fileNode = FindNode(QueryTop(handler), "top.sv");
+        JsonElement fileNode = FindNode(QueryProjectContents(handler), "top.sv");
         string fileToken = fileNode.GetProperty("expandToken").GetString() ?? "";
         Assert.False(string.IsNullOrEmpty(fileToken));
 
@@ -412,9 +505,31 @@ public class WorkspaceHierarchyTests : IDisposable
         // does: it never builds a token itself)
         string instanceToken = mid.GetProperty("expandToken").GetString() ?? "";
         Assert.False(string.IsNullOrEmpty(instanceToken), "instance node must carry an expand token");
+        // The first answer lists what was parsed BEFORE the request; the level
+        // itself is parsed afterwards and pushed (see the two-step expand). The
+        // test waits for that parse, then asks again - which is what the client
+        // does when rtl/hierarchyInvalidated arrives.
+        QueryRaw(handler, new { expandToken = instanceToken });
+        Core(handler).WaitForPendingLevelParses();
         JsonElement level1 = QueryRaw(handler, new { expandToken = instanceToken });
         Assert.Equal(new[] { "u_leaf" }, Labels(level1, "instance"));
     }
+
+    /// <summary>
+    /// The <see cref="InMemorySystemVerilogCore"/> behind <paramref name="handler"/>.
+    /// </summary>
+    /// <remarks>
+    /// The expand answers from the parse result it already has and parses
+    /// afterwards (<see cref="InMemorySystemVerilogCore.ReparseLevelInBackground"/>),
+    /// so a test that wants the FINAL level has to wait for that parse. The real
+    /// client is told to re-ask by <c>rtl/hierarchyInvalidated</c>; a test has no
+    /// notification sender, so it waits on the core instead.
+    /// </remarks>
+    private static InMemorySystemVerilogCore Core(LspHandler handler)
+        => (InMemorySystemVerilogCore)typeof(LspHandler)
+            .GetField("_core", System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.Instance)!
+            .GetValue(handler)!;
 
     /// <summary>Finds the node with the given label in a hierarchy response.</summary>
     private static JsonElement FindNode(JsonElement result, string label)
@@ -459,12 +574,13 @@ public class WorkspaceHierarchyTests : IDisposable
     public void Rescan_PicksUpFilesCreatedAfterInitialize()
     {
         LspHandler handler = CreateInitializedHandler();
-        Assert.Empty(Labels(Query(handler, new { nodePath = Array.Empty<int>() }), "file"));
+        Assert.Empty(Labels(QueryProjectContents(handler), "file"));
 
         File.WriteAllText(Path.Combine(_root, "added_later.sv"), "module added_later; endmodule\n");
 
         // the extension sends rescan on refresh (and at the top level)
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>(), rescan = true });
+        Query(handler, new { rescan = true });
+        JsonElement result = QueryProjectContents(handler);
         Assert.Equal(new[] { "added_later.sv" }, Labels(result, "file"));
     }
 
@@ -486,7 +602,7 @@ public class WorkspaceHierarchyTests : IDisposable
         });
 
         // closing a document must not shrink the tree back to "open files only"
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement result = QueryProjectContents(handler);
         Assert.Equal(new[] { "kept.sv" }, Labels(result, "file"));
     }
 
@@ -509,7 +625,7 @@ public class WorkspaceHierarchyTests : IDisposable
             textDocument = new { uri },
         });
 
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement result = QueryProjectContents(handler);
         Assert.Empty(Labels(result, "file"));
     }
 
@@ -520,10 +636,11 @@ public class WorkspaceHierarchyTests : IDisposable
         File.WriteAllText(path, "module removed; endmodule\n");
 
         LspHandler handler = CreateInitializedHandler();
-        Assert.Equal(new[] { "removed.sv" }, Labels(Query(handler, new { nodePath = Array.Empty<int>() }), "file"));
+        Assert.Equal(new[] { "removed.sv" }, Labels(QueryProjectContents(handler), "file"));
 
         File.Delete(path);
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>(), rescan = true });
+        Query(handler, new { rescan = true });
+        JsonElement result = QueryProjectContents(handler);
         Assert.Empty(Labels(result, "file"));
     }
 
@@ -556,7 +673,13 @@ public class WorkspaceHierarchyTests : IDisposable
         Assert.Equal(new[] { "u_mid" }, Labels(level0, "instance"));
         Assert.True(level0.GetProperty("nodes")[0].GetProperty("hasChildren").GetBoolean());
 
-        Assert.Equal(new[] { "u_leaf" }, Labels(Query(handler, new { uri = topUri, nodePath = new[] { 0 } }), "instance"));
+        // The instance level needs its own parse, which now runs AFTER the
+        // request answered (see BuildFileNodes), so wait for it and re-ask -
+        // which is what the client does on rtl/hierarchyInvalidated.
+        Query(handler, new { uri = topUri, nodePath = new[] { 0 } });
+        Core(handler).WaitForPendingLevelParses();
+        Assert.Equal(new[] { "u_leaf" },
+            Labels(Query(handler, new { uri = topUri, nodePath = new[] { 0 } }), "instance"));
     }
 
     /// <summary>
@@ -586,7 +709,7 @@ public class WorkspaceHierarchyTests : IDisposable
             textDocument = new { uri, languageId = "systemverilog", version = 1, text = "module leaf; endmodule\n" },
         });
 
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement result = QueryProjectContents(handler);
 
         // the whole project is listed, not just the opened file
         Assert.Equal(new[] { "src" }, Labels(result, "folder"));
@@ -624,7 +747,7 @@ public class WorkspaceHierarchyTests : IDisposable
         });
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement result = QueryProjectContents(handler);
         stopwatch.Stop();
 
         Assert.Equal(new[] { "src" }, Labels(result, "folder"));
@@ -646,7 +769,7 @@ public class WorkspaceHierarchyTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "src", "rtl", "leaf.sv"), "module leaf; endmodule\n");
 
         LspHandler handler = CreateInitializedHandler();
-        JsonElement folders = Query(handler, new { nodePath = Array.Empty<int>() });
+        JsonElement folders = QueryProjectContents(handler);
         Assert.Equal(new[] { "src" }, Labels(folders, "folder"));
 
         // walk down to the file and expand it
@@ -659,6 +782,8 @@ public class WorkspaceHierarchyTests : IDisposable
         Assert.Equal("mid.sv", mid.GetProperty("label").GetString());
         Assert.True(mid.GetProperty("hasChildren").GetBoolean());
 
+        Query(handler, new { uri = mid.GetProperty("uri").GetString(), nodePath = Array.Empty<int>() });
+        Core(handler).WaitForPendingLevelParses();
         JsonElement instances = Query(handler, new { uri = mid.GetProperty("uri").GetString(), nodePath = Array.Empty<int>() });
         Assert.Equal(new[] { "u_leaf" }, Labels(instances, "instance"));
     }
@@ -683,6 +808,8 @@ public class WorkspaceHierarchyTests : IDisposable
         Assert.Equal(new[] { "u_bus" }, Labels(level0, "instance"));
         Assert.True(level0.GetProperty("nodes")[0].GetProperty("hasChildren").GetBoolean());
 
+        Query(handler, new { uri = topUri, nodePath = new[] { 0 } });
+        Core(handler).WaitForPendingLevelParses();
         JsonElement level1 = Query(handler, new { uri = topUri, nodePath = new[] { 0 } });
         Assert.Equal(new[] { "u_leaf" }, Labels(level1, "instance"));
     }
@@ -1027,7 +1154,10 @@ public class WorkspaceHierarchyTests : IDisposable
         LspHandler handler = CreateInitializedHandler();
         JsonElement level0 = Query(handler, new { uri = topUri, nodePath = Array.Empty<int>() });
         Assert.True(level0.GetProperty("nodes")[0].GetProperty("hasChildren").GetBoolean());
-        Assert.Equal(new[] { "u_leaf" }, Labels(Query(handler, new { uri = topUri, nodePath = new[] { 0 } }), "instance"));
+        Query(handler, new { uri = topUri, nodePath = new[] { 0 } });
+        Core(handler).WaitForPendingLevelParses();
+        Assert.Equal(new[] { "u_leaf" },
+            Labels(Query(handler, new { uri = topUri, nodePath = new[] { 0 } }), "instance"));
     }
 
     /// <summary>
@@ -1046,7 +1176,10 @@ public class WorkspaceHierarchyTests : IDisposable
         JsonElement level0 = Query(handler, new { uri = topUri, nodePath = Array.Empty<int>() });
         Assert.Equal(new[] { "u_a[0]", "u_a[1]" }, Labels(level0, "instance"));
         Assert.True(level0.GetProperty("nodes")[0].GetProperty("hasChildren").GetBoolean());
-        Assert.Equal(new[] { "u_leaf" }, Labels(Query(handler, new { uri = topUri, nodePath = new[] { 0 } }), "instance"));
+        Query(handler, new { uri = topUri, nodePath = new[] { 0 } });
+        Core(handler).WaitForPendingLevelParses();
+        Assert.Equal(new[] { "u_leaf" },
+            Labels(Query(handler, new { uri = topUri, nodePath = new[] { 0 } }), "instance"));
     }
 
     /// <summary>
@@ -1099,6 +1232,9 @@ public class WorkspaceHierarchyTests : IDisposable
         });
 
         Assert.Equal(new[] { "u_mid" }, Labels(Query(handler, new { uri = topUri, nodePath = Array.Empty<int>() }), "instance"));
+        // the instance level is parsed after the request answered, so wait first
+        Query(handler, new { uri = topUri, nodePath = new[] { 0 } });
+        Core(handler).WaitForPendingLevelParses();
         Assert.Equal(new[] { "u_old" }, Labels(Query(handler, new { uri = topUri, nodePath = new[] { 0 } }), "instance"));
 
         SendNotification(handler, "textDocument/didChange", new
@@ -1107,6 +1243,8 @@ public class WorkspaceHierarchyTests : IDisposable
             contentChanges = new[] { new { text = "module mid; leaf u_new(); endmodule\n" } },
         });
 
+        Query(handler, new { uri = topUri, nodePath = new[] { 0 } });
+        Core(handler).WaitForPendingLevelParses();
         Assert.Equal(new[] { "u_new" }, Labels(Query(handler, new { uri = topUri, nodePath = new[] { 0 } }), "instance"));
     }
 
@@ -1340,12 +1478,17 @@ public class WorkspaceHierarchyTests : IDisposable
         LspHandler handler = CreateInitializedHandler(core);
 
         // expand top.sv -> u_mid -> u_leaf with the tokens the SERVER issued
-        JsonElement fileNode = FindNode(QueryTop(handler), "top.sv");
+        JsonElement fileNode = FindNode(QueryProjectContents(handler), "top.sv");
         JsonElement level0 = QueryRaw(handler, new
         {
             expandToken = fileNode.GetProperty("expandToken").GetString() ?? "",
         });
         JsonElement mid = FindNode(level0, "u_mid");
+        // The instance level is parsed AFTER the request answered (see the
+        // two-step expand), so the first call starts that parse; wait for it and
+        // ask again, which is what the client does on the invalidated push.
+        QueryRaw(handler, new { expandToken = mid.GetProperty("expandToken").GetString() ?? "" });
+        core.WaitForPendingLevelParses();
         JsonElement level1 = QueryRaw(handler, new
         {
             expandToken = mid.GetProperty("expandToken").GetString() ?? "",
@@ -1452,13 +1595,10 @@ public class WorkspaceHierarchyTests : IDisposable
         Assert.Equal("warning", BadgeOf(handler, warnedUri));
     }
 
-    /// <summary>badge of the top-level node whose <c>uri</c> is <paramref name="uri"/>.</summary>
+    /// <summary>badge of the workspace file node whose <c>uri</c> is <paramref name="uri"/>.</summary>
     private static string? BadgeOf(LspHandler handler, string uri)
     {
-        using JsonDocument request = JsonDocument.Parse(JsonSerializer.Serialize(new { }));
-        handler.TryHandleRequest("rtl/hierarchy", request.RootElement, default, out object? result);
-        using JsonDocument doc = JsonDocument.Parse(JsonSerializer.Serialize(result));
-        foreach (JsonElement node in doc.RootElement.GetProperty("nodes").EnumerateArray())
+        foreach (JsonElement node in QueryProjectContents(handler).GetProperty("nodes").EnumerateArray())
         {
             if (!node.TryGetProperty("uri", out JsonElement u)) continue;
             if (!string.Equals(u.GetString(), uri, StringComparison.OrdinalIgnoreCase)) continue;
@@ -2193,7 +2333,7 @@ public class WorkspaceHierarchyTests : IDisposable
     public void DidChangeWorkspaceFolders_AddsTheNewRootToTheTree()
     {
         LspHandler handler = CreateInitializedHandler();
-        Assert.Empty(Labels(Query(handler, new { nodePath = Array.Empty<int>() }), "file"));
+        Assert.Empty(Labels(QueryProjectContents(handler), "file"));
 
         string extra = Path.Combine(_root, "extra");
         Directory.CreateDirectory(extra);
@@ -2208,11 +2348,12 @@ public class WorkspaceHierarchyTests : IDisposable
             },
         });
 
-        JsonElement result = Query(handler, new { nodePath = Array.Empty<int>() });
-        // two roots are open now, so each root is listed as a folder node
+        JsonElement result = QueryTop(handler);
+        // two roots are open now, so each root is listed as its own project node
         string[] folders = Labels(result, "folder");
         Assert.Contains("extra", folders);
         Assert.Contains(Path.GetFileName(_root), folders);
+        Assert.Equal(2, Labels(result, "folder").Length);
     }
 
     /// <summary>

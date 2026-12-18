@@ -383,22 +383,21 @@ public class CrossProjectHierarchyTests : IDisposable
 
     /// <summary>
     /// The folder listing's <c>hasChildren</c> for one file.
-    ///
-    /// <para>
-    /// The listing is addressed by the folder path, and the workspace root's own
-    /// path is the empty string (its children are listed directly). The node has
-    /// to be found by walking the listed folders, because the workspace root
-    /// itself is not a node in a multi-root window.
-    /// </para>
-    /// </para>
     /// </summary>
+    /// <remarks>
+    /// The workspace root is always a PROJECT node now (one per root, even when
+    /// only one root is open), so the file is one level below it. The descent
+    /// goes through the token the server issued, exactly like the client.
+    /// </remarks>
     private bool FileNodeHasChildren(LspHandler handler, string fileName)
     {
-        foreach (string folderPath in new[] { string.Empty, Path.GetFileName(_rootA) })
+        JsonElement top = Request(handler, "rtl/hierarchy", new { }).GetProperty("nodes");
+        foreach (JsonElement root in top.EnumerateArray())
         {
+            if (root.GetProperty("icon").GetString() != "project") continue;
             JsonElement result = Request(handler, "rtl/hierarchy", new
             {
-                expandToken = SystemVerilogLanguageServer.ExpandToken.ForFolder(folderPath, null),
+                expandToken = root.GetProperty("expandToken").GetString(),
             });
             foreach (JsonElement node in result.GetProperty("nodes").EnumerateArray())
             {

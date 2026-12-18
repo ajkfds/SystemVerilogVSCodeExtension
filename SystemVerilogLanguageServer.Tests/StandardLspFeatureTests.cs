@@ -49,6 +49,52 @@ public class StandardLspFeatureTests : IDisposable
         return new Uri(path).AbsoluteUri;
     }
 
+    /// <summary>
+    /// The nodes INSIDE the workspace's project node - what the top level used
+    /// to be.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The tree's top level is now the set of PROJECTS: one node per workspace
+    /// root, even when there is only one root (see
+    /// <c>LspHandler.BuildRootNodes</c>). So "the files of the workspace" is one
+    /// level down, and these tests are about files / instances / badges, not
+    /// about the project node itself.
+    /// </para>
+    /// <para>
+    /// Descending through the SERVER's own expand token keeps the tests driving
+    /// the real protocol rather than a shape they assume.
+    /// </para>
+    /// </remarks>
+    /// <summary>
+    /// The <see cref="InMemorySystemVerilogCore"/> behind <paramref name="handler"/>.
+    /// </summary>
+    /// <remarks>
+    /// An expand answers from the parse result it already has and parses
+    /// afterwards, so a test that wants the FINAL level waits for that parse. The
+    /// real client is told to re-ask by <c>rtl/hierarchyInvalidated</c>; a test
+    /// has no notification sender.
+    /// </remarks>
+    private static InMemorySystemVerilogCore Core(LspHandler handler)
+        => (InMemorySystemVerilogCore)typeof(LspHandler)
+            .GetField("_core", System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.Instance)!
+            .GetValue(handler)!;
+
+    private JsonElement WorkspaceChildren(LspHandler handler)
+    {
+        JsonElement top = Request(handler, "rtl/hierarchy", new { }).GetProperty("nodes");
+        JsonElement project = default;
+        foreach (JsonElement node in top.EnumerateArray())
+        {
+            if (node.GetProperty("icon").GetString() == "project") { project = node; break; }
+        }
+        Assert.NotEqual(JsonValueKind.Undefined, project.ValueKind);
+        string token = project.GetProperty("expandToken").GetString() ?? string.Empty;
+        Assert.False(string.IsNullOrEmpty(token), "the project node must be expandable");
+        return Request(handler, "rtl/hierarchy", new { expandToken = token }).GetProperty("nodes");
+    }
+
     private void DidOpen(LspHandler handler, string uri, string text)
     {
         string json = JsonSerializer.Serialize(new
@@ -572,9 +618,9 @@ public class StandardLspFeatureTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "top.sv"), "module top;\n  leaf u_leaf();\nendmodule\n");
         LspHandler handler = CreateInitializedHandler();
 
-        // top level: the workspace folder listing (response is { nodes: [...] })
-        JsonElement topResult = Request(handler, "rtl/hierarchy", new { });
-        JsonElement top = topResult.GetProperty("nodes");
+        // The workspace's own contents, i.e. one level below the project node
+        // (response is { nodes: [...] })
+        JsonElement top = WorkspaceChildren(handler);
         Assert.Equal(JsonValueKind.Array, top.ValueKind);
         Assert.True(top.GetArrayLength() > 0);
 
@@ -639,7 +685,7 @@ public class StandardLspFeatureTests : IDisposable
             "module top;\n  leaf u_leaf();\n  bus_if u_bus();\nendmodule\n");
         LspHandler handler = CreateInitializedHandler();
 
-        JsonElement top = Request(handler, "rtl/hierarchy", new { }).GetProperty("nodes");
+        JsonElement top = WorkspaceChildren(handler);
         JsonElement fileNode = default;
         foreach (JsonElement n in top.EnumerateArray())
         {
@@ -674,7 +720,7 @@ public class StandardLspFeatureTests : IDisposable
             "module top;\n  leaf u_leaf();\nendmodule\n");
         LspHandler handler = CreateInitializedHandler();
 
-        JsonElement top = Request(handler, "rtl/hierarchy", new { }).GetProperty("nodes");
+        JsonElement top = WorkspaceChildren(handler);
         string? leafFileIcon = null;
         string? topToken = null;
         foreach (JsonElement n in top.EnumerateArray())
@@ -703,7 +749,7 @@ public class StandardLspFeatureTests : IDisposable
             "module bad;\n  assign x = undeclared_signal;\nendmodule\n");
         LspHandler handler = CreateInitializedHandler();
 
-        JsonElement top = Request(handler, "rtl/hierarchy", new { }).GetProperty("nodes");
+        JsonElement top = WorkspaceChildren(handler);
         JsonElement fileNode = default;
         foreach (JsonElement n in top.EnumerateArray())
         {
@@ -943,7 +989,7 @@ public class StandardLspFeatureTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "src", "rtl", "leaf.sv"), "module leaf; endmodule\n");
         LspHandler handler = CreateInitializedHandler();
 
-        JsonElement top = Request(handler, "rtl/hierarchy", new { }).GetProperty("nodes");
+        JsonElement top = WorkspaceChildren(handler);
         JsonElement folderNode = default;
         foreach (JsonElement n in top.EnumerateArray())
         {
@@ -1046,7 +1092,7 @@ public class StandardLspFeatureTests : IDisposable
         File.WriteAllText(Path.Combine(_root, "top.sv"), "module top;\n  mid u_mid();\nendmodule\n");
         LspHandler handler = CreateInitializedHandler();
 
-        JsonElement top = Request(handler, "rtl/hierarchy", new { }).GetProperty("nodes");
+        JsonElement top = WorkspaceChildren(handler);
         JsonElement fileNode = default;
         foreach (JsonElement n in top.EnumerateArray())
         {
@@ -1063,6 +1109,12 @@ public class StandardLspFeatureTests : IDisposable
         // regardless of where u_mid sits among its siblings. A token naming an
         // instance that does not exist resolves to nothing (no throw).
         string uri = fileNode.GetProperty("uri").GetString() ?? "";
+        // The instance level is parsed AFTER the request answered (see the
+        // two-step expand), so the first call is what starts that parse; wait for
+        // it and re-ask, which is what the client does on the invalidated push.
+        Request(handler, "rtl/hierarchy",
+            new { expandToken = ExpandToken.ForInstance(uri, new[] { "u_mid" }) });
+        Core(handler).WaitForPendingLevelParses();
         JsonElement byName = Request(handler, "rtl/hierarchy",
             new { expandToken = ExpandToken.ForInstance(uri, new[] { "u_mid" }) }).GetProperty("nodes");
         Assert.Equal(1, byName.GetArrayLength());
