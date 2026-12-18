@@ -1,19 +1,20 @@
 # testRtl — manual verification workspace
 
-A **multi-root** VS Code workspace (`testRtl.code-workspace`) with three folders.
+A **multi-root** VS Code workspace (`testRtl.code-workspace`) with four folders.
 It exists to check the behaviours that only a real GUI session can confirm: the
 automated tests stop at the data the server returns.
 
 Open `testRtl.code-workspace` (File → Open Workspace from File…), press F5 to
 launch the extension, and use the checks below.
 
-## The three folders = three projects
+## The four folders = four projects
 
 | Folder | Project | Contents |
 |---|---|---|
-| `Test` | `Test` | `TEST_MODULE1.sv` — instantiates modules from the other two projects |
-| `MainImplementation` | `MainImplementation` | `MODULE1.sv`, `MODULE1E1.sv`, `CPU.v` |
-| `ModelImplementation` | `ModelImplementation` | the reference model |
+| `Test` | `Test` | `TEST_Chip1.sv` — instantiates modules from the other projects |
+| `Chip1Implementation` | `Chip1Implementation` | `Chip1Top.sv`, `resr.sv` |
+| `Chip2Implementation` | `Chip2Implementation` | `Chip2Top.sv` |
+| `ParseTest` | `ParseTest` | **~100 modules** of parsing fixture — see `ParseTest/README.md` |
 
 Each workspace folder is its **own project** and therefore its own name space.
 That is the whole point: a folder name is not the key (two folders may share a
@@ -143,6 +144,27 @@ Insert a module instance whose module has a `// @portgroup: <name>` comment
 same instantiation. The `// <name>` line must sit at the **statement's** indent
 in both cases - the port rows are one tab deeper, the comment and the closing
 `);` are not. Before the fix autoFormat moved the comment one tab right.
+
+### 11. ParseTest — the parsing fixture
+
+`ParseTest/` is a **parsing fixture**, not a design: ~100 modules covering
+generate blocks, interfaces, packages, classes, FSMs, memories, DSP, peripherals
+and assorted Verilog / SystemVerilog constructs. See its own README for what
+each file exercises.
+
+What to check:
+
+- the `ParseTest` project node appears and expands to `rtl`;
+- `pt_top.sv` shows ~13 children (the include header plus the top instances);
+- **Messages shows warnings / information but no errors** — the fixture must
+  parse cleanly, and an error there means a construct the parser rejects;
+- the semantic colours distinguish a `logic` port, a `wire`, a parameter and an
+  enum value inside `pt_leaf.sv`;
+- **Insert Module Instance** on `pt_portgrouped` groups the ports as its
+  `// @portgroup:` comments say.
+
+`ParseTest/README.md` also lists the constructs the parser currently does **not**
+accept, so a failure there is not mistaken for a broken fixture.
 
 ## Why this is checked in by hand
 

@@ -1,0 +1,17 @@
+{
+	"folders": [
+		{
+			"path": "Chip1Implementation"
+		},
+		{
+			"path": "Chip2Implementation"
+		},
+		{
+			"path": "Test"
+		},
+		{
+			"path": "ParseTest"
+		}
+	],
+	"settings": {}
+}

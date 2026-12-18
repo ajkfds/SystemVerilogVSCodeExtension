@@ -1,6 +1,13 @@
 # 現在の状態
 
-- 最終更新: **Wrapper がフォームを足せるようにした（入力部品つき）**。
+- 最終更新: **SampleRtl/ParseTest に parse test 用 RTL を追加**（~100 module）。
+  generate（for / if）、interface（module instance 入り）、package / class /
+  program、FSM、memory、DSP、peripheral、`specify` / `defparam` / 属性 / assertion
+  などを網羅。**エラー 0 件**で parse できることを実測で確認済み。
+  テスト **630 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「ParseTest は parse の入力 (確定)」と
+  `SampleRtl/ParseTest/README.md`。
+- 直前: **Wrapper がフォームを足せるようにした（入力部品つき）**。
   1. `UiNode` に **`UiInput`**（label / value / readOnly / multiLine / enabled /
      placeholder）を追加。**編集可能な部品が無かった**ので、フォームは表示専用だった。
      `UiEvent` の `input` + `value` を再利用（**イベント型は増やしていない**）。
@@ -581,6 +588,36 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### ParseTest は parse の入力 (確定)
+
+- **目的**: parse / RTL Hierarchy / semantic colour / hover / Messages を
+  実地で叩くための**入力**。設計ではない（合成もシミュレーションもしない）。
+  `SampleRtl/testRtl.code-workspace` の **4 つ目のフォルダ** = 4 つ目の project。
+- **規模**: `SampleRtl/ParseTest/rtl/` に 11 ファイル、**module 98 + package 2 +
+  interface 2 + class 1 + program 1**。実測で **instance 113 個**を walk が parse。
+- **構成**（どのファイルが何を担うかは `SampleRtl/ParseTest/README.md` の表）:
+  leaf / mid（generate）/ blocks（非 module 種別）/ alu / fsm / mem_family /
+  periph / dsp / misc / top + `pt_defs.vh`。
+- **【重要】エラー 0 件を保つ**。warning / information は**意図した内容**
+  （Messages と hover の材料）だが、error は「parser が受け付けない構文」なので
+   fixture の意味が無くなる。実測: 最終状態で **errors=0 / warnings=69 / info=58**。
+- **parser が受け付けない構文**（fixture を作る過程で判明。README にも表で記載）:
+  - generate block 内で **instantiation の後に宣言** → `illegal module item`
+    （さらに `endgenerate missing` で**後続が総崩れ**する。これが一番厄介）
+  - 同じ net を **instance port と `assign` の両方**から駆動 → multiple driver
+  - generate の**別分岐が同じ出力**を駆動 → multiple driver（elaborate 前に見る）
+  - generate の `case (PARAMETER)` → `illegal constant expression`
+  - generate 分岐内の `WIDTH'(expr)` サイズキャスト → 同上
+  - property の `##[1:8]`（range）/ `##N`（cycle delay）/ `|=>` → 構文エラー。
+    **`|->` は通る**
+  - unpacked array の **port**（`input logic [W-1:0] v [N]`）→ 非対応
+  - → 回避策は fixture 側で吸収し、**構文そのものは残す**（if-generate で代替 等）。
+    parser 側が直ったら**その構文を戻す**のがこの fixture の使い方。
+- **検証手順**: `rtl/hierarchy` で `pt_top.sv` の子が ~13（include header +
+  top instance）出ること、Messages に **error が無い**こと。
+  一時的な probe テストで `WalkAllHierarchiesToLeaves` を回して
+  errors=0 / modules≈100 を機械的に確認した（probe は確認後に削除）。
 
 ### フォームは Wrapper が足せる (確定)
 
