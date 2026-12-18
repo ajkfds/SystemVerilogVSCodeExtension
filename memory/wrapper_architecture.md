@@ -44,6 +44,22 @@ wrapper は**パース結果・ツリー・バッファを一切持たない**�
 - 両メソッドは「自分の行でなければ null」を返し、サーバは自分のロジックに落ちる。
   つまりホストは**振る舞いを足すことしかできない**。既存行の動作は変えられない。
 
+### フォームも同じ形で足せる (確定)
+
+- `LspServerOptions.FormFactory`(`Func<UiFormRequest, IUiController?>`)。
+  **組み込みのフォーム名を先に照合**し、どれでもない名前だけが wrapper に来る。
+  `IMenuContribution` と**同じ「足すだけ」の規則**。
+- 返すのは **`IUiController`(ツリーではない)**。サーバが**既存のセッション管理・
+  イベント配送・終了処理にそのまま登録**するので、`rtl/ui/*` のプロトコルは無変更。
+- 境界は保たれる: フォームが持つのは**自分の画面状態だけ**。file / parse 結果 /
+  ノード情報は `UiFormRequest`(公開型のみ)で**サーバが解決して渡す**。
+  `File` は **null 可** = **フォルダ対象**(設定画面)を開ける。
+- 入力部品は `UiInput` / `UiInputItem` の 1 種類。`multiLine` は
+  **箱の高さの違いだけ**なので型を分けない。`readOnly` は
+  **選択・コピーできる**(= `enabled: false` とは別物)。
+- 詳しい使い方は `SystemVerilogLanguageServerWrapper/README.md` の
+  「Adding a form from C#」。
+
 ## 設定ファイル
 
 探索順 (最初に見つかったものが勝つ):
