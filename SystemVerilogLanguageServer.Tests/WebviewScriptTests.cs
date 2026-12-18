@@ -223,10 +223,54 @@ public class WebviewScriptTests
     {
         string text = ReadScript("uiRenderer.js");
 
-        foreach (string nodeType in new[] { "stack", "text", "button", "divider" })
+        foreach (string nodeType in new[] { "stack", "text", "button", "divider", "input" })
         {
             Assert.Contains("case '" + nodeType + "'", text);
         }
+    }
+
+    /// <summary>
+    /// A text field renders as a real editable element and reports typing as an
+    /// <c>input</c> event carrying the new value.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>This is the other half of adding <see cref="SystemVerilogCore.Ui.UiInput"/>.</b>
+    /// A node type the client cannot draw is worse than not having it: the server
+    /// would offer a form the user cannot fill in. So the renderer must
+    /// </para>
+    /// <list type="bullet">
+    /// <item>create an actual <c>input</c> / <c>textarea</c> element (not a
+    /// styled <c>span</c>), so the caret, selection and IME work;</item>
+    /// <item>honour <c>multiLine</c> by choosing the element, which is the only
+    /// difference between the two shapes;</item>
+    /// <item>use <c>readOnly</c> (not <c>disabled</c>) for a value that must stay
+    /// selectable and copyable;</item>
+    /// <item>listen to <c>input</c> (not <c>change</c>, which only fires on blur)
+    /// and send <c>kind: 'input'</c> with the field's text;</item>
+    /// <item>stop keydown from reaching the form's keyboard model, because
+    /// typing Enter in a field is not "activate the row".</item>
+    /// </list>
+    /// </remarks>
+    [Fact]
+    public void Renderer_DrawsAnEditableFieldAndReportsTyping()
+    {
+        string text = ReadScript("uiRenderer.js");
+
+        // a real editable element, chosen by multiLine
+        Assert.Contains("renderInput", text);
+        Assert.Contains("node.multiLine ? 'textarea' : 'input'", text);
+
+        // read-only must stay selectable, so it is readOnly and not disabled
+        Assert.Contains("field.readOnly", text);
+        Assert.Contains("node.readOnly", text);
+        Assert.Contains("field.disabled", text);
+
+        // typing is reported as an input event with the new value
+        Assert.Contains("'input', { value: field.value }", text);
+
+        // typing must not navigate the form
+        Assert.Contains("stopPropagation", text);
     }
 
     /// <summary>

@@ -105,8 +105,13 @@ public class UiFormTests
 
     /// <summary>
     /// The framework must not invent a widget: everything it emits is one of the
-    /// four node types that already exist, so no host has to change.
+    /// node types the wire vocabulary defines, so no host has to guess.
     /// </summary>
+    /// <remarks>
+    /// The list is closed on purpose. Adding a type here is a change on BOTH
+    /// sides of the wire (see <c>uiRenderer.js</c>), so this test is the gate that
+    /// stops one being slipped in as "just another item".
+    /// </remarks>
     [Fact]
     public void OnlyTheExistingNodeTypesAreEmitted()
     {
@@ -115,13 +120,176 @@ public class UiFormTests
         panel.Items.Add(new UiLabel { Text = "x" });
         panel.Items.Add(new UiButtonItem { Label = "b" });
         panel.Items.Add(new UiSeparator());
+        panel.Items.Add(new UiInputItem { Label = "i" });
 
         HashSet<Type> allowed = new()
         {
             typeof(UiStack), typeof(UiText), typeof(UiButton), typeof(UiDivider),
+            typeof(UiInput),
         };
 
         Assert.All(Flatten(form.Build()), node => Assert.Contains(node.GetType(), allowed));
+    }
+
+    // ------------------------------------------------------------------
+    // Text fields
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// A field renders its label, value, read-only / multi-line / enabled state,
+    /// so the host has everything it needs to draw the box.
+    /// </summary>
+    [Fact]
+    public void AnInput_RendersItsLabelValueAndState()
+    {
+        UiForm form = new();
+        form.Add(new UiInputItem
+        {
+            Id = "cmd",
+            Label = "Command line",
+            Value = "xrun -f f.f",
+            MultiLine = true,
+            IsReadOnly = true,
+            Enabled = false,
+            Placeholder = "type here",
+        });
+
+        UiInput input = Assert.Single(Flatten(form.Build()).OfType<UiInput>());
+        Assert.Equal("cmd", input.Id);
+        Assert.Equal("Command line", input.Label);
+        Assert.Equal("xrun -f f.f", input.Value);
+        Assert.True(input.MultiLine);
+        Assert.True(input.IsReadOnly);
+        Assert.False(input.Enabled);
+        Assert.Equal("type here", input.Placeholder);
+    }
+
+    /// <summary>
+    /// Typing reaches the item's <see cref="UiInputItem.Changed"/> handler, and
+    /// the item's value is already the new text by the time it runs.
+    /// </summary>
+    /// <remarks>
+    /// The whole point of the input feature: the server owns the value, the host
+    /// only reports what was typed. A handler that had to read
+    /// <c>uiEvent.Value</c> itself would make every form re-implement "apply the
+    /// event", which is what this layer exists to avoid.
+    /// </remarks>
+    [Fact]
+    public void Typing_UpdatesTheValueAndNotifiesTheHandler()
+    {
+        UiForm form = new();
+        UiInputItem field = form.Add(new UiInputItem { Id = "f", Value = "before" });
+
+        string? seen = null;
+        field.Changed = _ => seen = field.Value;
+
+        form.Handle(new UiEvent { NodeId = "f", Kind = "input", Value = "after" });
+
+        Assert.Equal("after", field.Value);
+        Assert.Equal("after", seen);
+    }
+
+    /// <summary>
+    /// An input event does NOT run the item's click handler: typing is not
+    /// "activating the row".
+    /// </summary>
+    /// <remarks>
+    /// The two handlers are separate so a form can re-validate on every keystroke
+    /// without every row having to inspect <see cref="UiEvent.Kind"/> to know what
+    /// happened.
+    /// </remarks>
+    [Fact]
+    public void Typing_DoesNotRunTheClickHandler()
+    {
+        UiForm form = new();
+        UiInputItem field = form.Add(new UiInputItem { Id = "f" });
+
+        bool clicked = false;
+        bool changed = false;
+        field.Clicked = _ => clicked = true;
+        field.Changed = _ => changed = true;
+
+        form.Handle(new UiEvent { NodeId = "f", Kind = "input", Value = "x" });
+
+        Assert.True(changed);
+        Assert.False(clicked);
+    }
+
+    /// <summary>
+    /// A read-only field refuses an edit, so a client cannot change a value the
+    /// server declared immutable.
+    /// </summary>
+    /// <remarks>
+    /// The host should not send the event at all (the box is read-only), but the
+    /// server must not depend on that: the value it shows is the value it
+    /// resolved, and a hostile or buggy client must not be able to replace it.
+    /// </remarks>
+    [Fact]
+    public void AReadOnlyField_IgnoresAnEdit()
+    {
+        UiForm form = new();
+        UiInputItem field = form.Add(new UiInputItem
+        {
+            Id = "f",
+            Value = "resolved",
+            IsReadOnly = true,
+        });
+
+        bool changed = false;
+        field.Changed = _ => changed = true;
+
+        form.Handle(new UiEvent { NodeId = "f", Kind = "input", Value = "tampered" });
+
+        Assert.Equal("resolved", field.Value);
+        Assert.False(changed);
+    }
+
+    /// <summary>
+    /// An <c>input</c> event aimed at something that is not a field still reaches
+    /// its click handler, which is the payload path older rows use.
+    /// </summary>
+    /// <remarks>
+    /// The Messages pane's scope switch sends <c>kind: "input"</c> with a
+    /// <c>value</c> and expects the row's handler. Routing every input to a field
+    /// would silently break it.
+    /// </remarks>
+    [Fact]
+    public void AnInputEvent_OnANonField_StillReachesTheClickHandler()
+    {
+        UiForm form = new();
+        UiLabel row = form.Add(new UiLabel { Id = "scope" });
+
+        string? payload = null;
+        row.Clicked = e => payload = e.Value;
+
+        form.Handle(new UiEvent { NodeId = "scope", Kind = "input", Value = "workspace" });
+
+        Assert.Equal("workspace", payload);
+    }
+
+    /// <summary>
+    /// The field's wire shape is what the renderer expects.
+    /// </summary>
+    [Fact]
+    public void AnInput_SerialisesToTheDocumentedShape()
+    {
+        UiForm form = new();
+        form.Add(new UiInputItem
+        {
+            Id = "cmd",
+            Label = "Command",
+            Value = "run",
+            MultiLine = true,
+        });
+
+        using JsonDocument doc = JsonDocument.Parse(JsonSerializer.Serialize(form.Build()));
+        JsonElement node = doc.RootElement.GetProperty("children")[0];
+
+        Assert.Equal("input", node.GetProperty("type").GetString());
+        Assert.Equal("cmd", node.GetProperty("id").GetString());
+        Assert.Equal("Command", node.GetProperty("label").GetString());
+        Assert.Equal("run", node.GetProperty("value").GetString());
+        Assert.True(node.GetProperty("multiLine").GetBoolean());
     }
 
     /// <summary>

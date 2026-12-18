@@ -1,6 +1,16 @@
 # 現在の状態
 
-- 最終更新: **Project Node を常に出す + expand を 2 段階にした**。
+- 最終更新: **Wrapper がフォームを足せるようにした（入力部品つき）**。
+  1. `UiNode` に **`UiInput`**（label / value / readOnly / multiLine / enabled /
+     placeholder）を追加。**編集可能な部品が無かった**ので、フォームは表示専用だった。
+     `UiEvent` の `input` + `value` を再利用（**イベント型は増やしていない**）。
+  2. `LspServerOptions.FormFactory` を追加。**組み込みフォームに該当しない名前**だけが
+     Wrapper に渡り、返ってきた `IUiController` は**既存のセッション / イベント配送 /
+     終了処理にそのまま登録**される。
+  3. `UiFormRequest`（**公開型**）で folder / project root / 引数を渡す。**file は null 可**。
+  テスト **630 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「フォームは Wrapper が足せる (確定)」「入力部品は UiInput 1 つ (確定)」。
+- 直前: **Project Node を常に出す + expand を 2 段階にした**。
   1. 単一 folder の workspace では top level が**そのフォルダの中身**になり、
      Project Node が出ていなかった（複数 folder の時だけ出ていた）。
      `BuildRootNodes` を切り出し、**root が 1 つでも必ず project node を出す**。
@@ -571,6 +581,74 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### フォームは Wrapper が足せる (確定)
+
+- **要件**: SystemVerilogLanguageServerWrapper 側でいろいろな拡張をしたい。
+  そのために **フォーム生成フックを公開**し、**未知のフォーム名を Wrapper に委譲**し、
+  **フォルダ対象**（ソースファイルが無い）でも開けるようにする。
+- **`LspServerOptions.FormFactory`**（`Func<UiFormRequest, IUiController?>`）。
+  `IMenuContribution` と**同じ形**にしてある:
+  - 組み込みの switch（`autoConnect` / `messages` / `snippetForm` /
+    `nodeProperty`）を**先に**通し、どれでもない名前だけが factory に来る。
+    → **ホストはフォームを「足す」ことしかできない**（組み込みを乗っ取り／破壊できない）。
+  - factory が null を返したら、サーバは従来どおり
+    `unknown form kind: <name>` を返す（空のパネルを開かない）。
+  - factory が投げても**サーバは落ちない**。理由を `message` にして返し、次の要求は普通に通る。
+- **返すのは `IUiController`（ツリーではない）**。これが「既存のセッション管理・
+  イベント配送・終了処理へ登録」の実体で、`rtl/ui/open` / `rtl/ui/event` /
+  `rtl/ui/close` は**ホストのフォームを一切特別扱いしない**。プロトコル変更ゼロ。
+- **`UiFormRequest` は公開型だけ**で構成する（`InMemoryFile` / `JsonElement` を渡さない
+  = ホストがサーバ実装に結合しない）。持つもの:
+  `FormName` / `NodeKind` / `NodeLabel` / `File`（**null 可**）/ `DirectoryPath` /
+  `ProjectRoot` / `RelativePath` / `FsPath` / `InstancePath` / `Arguments`。
+- **folder / project を解決するのはサーバ**。`ResolveMenuDirPath`（folder は自身、
+  file / instance は親）と `FindProjectForPath`（**最長一致**）をそのまま使うので、
+  フォームの「どこ」がメニューの Add 行と一致する。ホストに再実装させない。
+- **`Arguments`（`IReadOnlyDictionary<string,string>`）** はそのまま素通し。
+  1 つのフォーム名で複数の入口を賄える。**string 以外の値は捨てる**（`"True"` に化けさせない）。
+- **クライアント側**: `uiView.showUiForm` に **`documentFree`** を足した。
+  node も document も無いフォーム（設定画面）を開けるようにするため。
+  既存の `nodeScoped` と同じく `doc = null` になり、編集系の host action は来ない前提。
+- **実例**: `WrapperFormContribution`（wrapper）。設定フォームを 1 つ持ち、
+  メニュー行 `wrapperForm.settings` から開く。**全ノード種別**（folder / project 含む）に
+  出る。行は `InvokeResult.FormKind` を返すだけ（Property 行と同じ機構）。
+  `WrapperServerOptions.Build` が `FormFactory` を**無条件で**登録する
+  （設定行だけ登録して factory が無い、という死んだ行を作らないため）。
+- テスト:
+  - `ContributedFormTests`（10 件）: 未知名が factory に届く / **組み込み名は届かない**
+    （factory を switch の前に出すと落ちることを確認済み）/ null を返すと
+    `unknown form kind` / factory 無しで従来どおり / **イベントが host controller に届く** /
+    close でセッションが消える / **folder で document 無しで開ける** /
+    file では file と**親**ディレクトリ / 引数が届く / **factory が投げても落ちない**。
+  - `WrapperFormContributionTests`（9 件）: 自分の名前だけ受ける / 組み込み 4 名は拒否 /
+    対象が**readOnly の入力欄**で出る / 編集可能な 1 行＋複数行があり**打鍵が往復する** /
+    Apply は入力があるまで無効。
+
+### 入力部品は UiInput 1 つ (確定)
+
+- **`UiInput`（wire）/ `UiInputItem`（保持型）**。プロパティは
+  `label` / `value` / `readOnly` / `multiLine` / `enabled` / `placeholder`。
+- **1 行と複数行で型を分けない**。違いは**箱の高さだけ**なので `multiLine` フラグ。
+  分けると全ホストが「focus / 編集 / 変更通知 / commit」を 2 回実装することになる。
+- **`readOnly` と `enabled: false` は別物**。readOnly は**選択・コピーできる**
+  （解決済みパスや組み立てたコマンドラインはコピーしたい）。disabled は「今は適用外」。
+- **`readOnly` はサーバ側でも編集を拒否する**。クライアントが送ってこない前提にせず、
+  `UiInputItem.ApplyInput` が readOnly / disabled なら捨てる（値はサーバが解決した事実）。
+- **イベント型は増やしていない**。`UiEvent` の `kind: "input"` + `value` を再利用。
+  `UiForm.Handle` が `input` を **`DispatchInput`** に分岐し、
+  `UiInputItem.Value` を更新してから `Changed` を呼ぶ。
+  **click とは別経路**（打鍵は「行を activate した」ではない）。
+  `input` が入力欄**以外**に来たら従来どおり `Clicked` に流す
+  （Messages の scope 切替が壊れないように）。
+- **webview**: `uiRenderer.js` に `renderInput`。`input` / `textarea` を
+  `multiLine` で選び、`readOnly` / `disabled` を分けて設定、
+  **`input` イベント**（`change` は blur まで来ない）で
+  `{ kind:'input', value }` を送る。**keydown は stopPropagation**
+  （入力欄の Enter を「行の activate」にしない）。
+- テスト: `UiFormTests` の入力系 6 件 + `WebviewScriptTests`
+  `Renderer_DrawsAnEditableFieldAndReportsTyping`。
+  語彙テスト `OnlyTheExistingNodeTypesAreEmitted` に `UiInput` を追加（**閉じたリストのまま**）。
 
 ### Project Node は常に出す (確定)
 

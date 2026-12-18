@@ -188,14 +188,27 @@ public class HierarchyMenuManifestTests
     {
         string[] ids = ReadHierarchyJsIds();
 
+        // The expectation comes from the GENERATOR, not from the live catalog.
+        //
+        // The catalog is process-global and several tests register rows into it
+        // (the wrapper's Simulation / form rows, and the fixtures' own), so
+        // walking `All` makes this assertion depend on which tests happened to run
+        // first. The generator is the thing that decides what package.json
+        // declares, and `HierarchyMenuManifestSyncTests` already pins the file
+        // against it - so this test only has to check that hierarchy.js registers
+        // an implementation for each of those ids.
         List<string> expected = new();
-        foreach (SystemVerilogCore.Menus.HierarchyMenuCatalog.Entry entry
-                 in SystemVerilogCore.Menus.HierarchyMenuCatalog.All)
+        foreach (SystemVerilogCore.Menus.ManifestCommand command
+                 in SystemVerilogCore.Menus.HierarchyMenuManifest.Build().Commands)
         {
-            if (entry.IsSubmenu) continue;
-            // only the rows VS Code actually offers get a generated command
-            if ((entry.Hosts & SystemVerilogCore.Menus.HierarchyMenuCatalog.Hosts.VsCode) == 0) continue;
-            expected.Add(entry.Id);
+            string id = command.Command;
+            if (!id.StartsWith(SystemVerilogCore.Menus.HierarchyMenuManifest.CommandPrefix,
+                    StringComparison.Ordinal))
+            {
+                continue;
+            }
+            expected.Add(id.Substring(
+                SystemVerilogCore.Menus.HierarchyMenuManifest.CommandPrefix.Length));
         }
         expected.Sort(StringComparer.Ordinal);
 
