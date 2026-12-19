@@ -227,6 +227,85 @@ public class TextMateGrammarTests
     }
 
     /// <summary>
+    /// The Messages pane must be told the page is ready, or it waits forever.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> The SystemVerilog Messages pane sat on
+    /// "waiting" and never listed anything.
+    /// </para>
+    /// <para>
+    /// <b>The cause.</b> <c>messageView.js</c> builds its page with
+    /// <c>tree: null</c> (there is nothing to draw until the server answers) and
+    /// waits for <c>{ type: 'ready' }</c> before its first
+    /// <c>rtl/ui/open</c>. <c>uiRenderer.js</c> never sent it - the message had
+    /// no producer at all - so <c>refresh()</c> was never called.
+    /// </para>
+    /// <para>
+    /// Pinned on both halves: the sender exists AND the receiver still checks for
+    /// it. A form opened by a command already carries its tree, so the extra
+    /// message is simply ignored there.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void TheRenderer_AnnouncesReady_SoTheMessagesPaneCanAsk()
+    {
+        Assert.Contains("postMessage({ type: 'ready' })", ReadScript("uiRenderer.js"));
+        Assert.Contains("message.type === 'ready'", ReadScript("messageView.js"));
+    }
+
+    /// <summary>Reads a script from the extension folder.</summary>
+    private static string ReadScript(string name)
+    {
+        string path = Path.Combine(FindExtensionRoot(), name);
+        Assert.True(File.Exists(path), name + " is missing");
+        return File.ReadAllText(path);
+    }
+
+    /// <summary>
+    /// The committed palette must carry a colour for EVERY semantic token type,
+    /// including "inactive" - otherwise that token has no colour at all.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> An instance click greyed NOTHING: the invalid
+    /// (inactive) region kept the TextMate colours. The server was sending the
+    /// grey tokens correctly - measured, the inactive span covers every
+    /// non-whitespace character of the block - but the palette had no
+    /// <c>inactive</c> rule, so VS Code had no colour for the token type and fell
+    /// back to the theme's colour for those words.
+    /// </para>
+    /// <para>
+    /// This is the same class of bug as a token type missing from the LEGEND: the
+    /// token arrives, the client decodes it, and nothing paints it. So the check
+    /// is "every advertised token type has a colour", not "inactive has one".
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void TheCommittedPalette_CoversEveryTokenType()
+    {
+        JsonElement rules = ReadJson("package.json")
+            .GetProperty("contributes")
+            .GetProperty("configurationDefaults")
+            .GetProperty("editor.semanticTokenColorCustomizations")
+            .GetProperty("rules");
+
+        foreach (string tokenType in SystemVerilogLanguageServer.Server.LspHandler.SemanticTokenTypes)
+        {
+            Assert.True(rules.TryGetProperty(tokenType, out JsonElement colour),
+                "the committed palette has no rule for '" + tokenType
+                + "', so that token type is painted by the theme instead");
+            Assert.Matches("^#[0-9A-Fa-f]{6}$", colour.GetString() ?? "");
+        }
+
+        // The grey must be the parser's Inactivated colour, not a guess.
+        Assert.Equal(
+            SystemVerilogCore.Documents.VerilogColorPalette.ToHex(
+                SystemVerilogCore.Documents.VerilogColorType.Inactivated),
+            rules.GetProperty("inactive").GetString());
+    }
+
+    /// <summary>
     /// The TextMate layer must paint the SAME colours as the parser, so the
     /// hand-over when semantic tokens arrive is invisible.
     /// </summary>

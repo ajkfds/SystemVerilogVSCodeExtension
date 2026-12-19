@@ -1,6 +1,23 @@
 # 現在の状態
 
-- 最終更新: **3 件完了**（逐次実装 → 最後に全体検証）。
+- 最終更新: **4 件完了**（逐次実装 → 最後に全体検証）。
+  1. **invalid 領域に色が乗っていた**。真因は **TextMate ではなく
+     `configurationDefaults` の palette に `inactive` ルールが無かった**こと
+     （server は灰色 token を送っていた。実測で inactive span は block の
+     非空白文字を**全部**覆う）。palette に追加 + 既存ユーザーの設定も
+     自動で書き直す。
+  2. **Messages が wait のまま**。`messageView.js` が待つ `{type:'ready'}` を
+     **`uiRenderer.js` が送っていなかった**（送信元 0 件）。追加。
+  3. **A,B,C が同じハイライト / 同じ expand 状態**。server は正しかった
+     （`u_a→modA` 等、各 parse は自分の block だけ）。**クライアントが
+     `TreeItem.id` を設定していなかった**ため VS Code が 3 行を同一 item と
+     みなしていた。`item.id = nodeKey(element)` を追加。
+  4. **instance していない module の初期 collapse** は 3 の修正で成立
+     （`expandedKeys` に無ければ `Collapsed`）。
+  テスト **669 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「invalid は palette の欠落 (確定)」「Messages の ready (確定)」
+  「instance の同一性は TreeItem.id (確定)」。
+- 直前: **3 件完了**（逐次実装 → 最後に全体検証）。
   1. **Minimum File Open のちらつき**: `openAt` を
      **read → show → close** の順にした（旧: read → close → show）。
      旧タブを閉じた瞬間に VS Code が別タブへフォールバックするのが原因。
@@ -645,6 +662,69 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### invalid は palette の欠落 (確定)
+
+- **症状**: instance の対象外 module / `ifdef` の対象外 block が invalid
+  （グレー）にならず、**TextMate の色が残る**。
+- **server は正しかった（実測）**: probe で inactive span が block の
+  **非空白文字を全部覆っている**ことを確認（`uncovered-non-ws=[]`）。
+  コメントも含む。つまり**灰色 token は届いている**。
+- **真因**: `contributes.configurationDefaults` の
+  `editor.semanticTokenColorCustomizations.rules` に
+  **`inactive` ルールが無かった**。token は届くが**色が無い**ので、
+  VS Code はテーマの色（= TextMate が塗った色）をそのまま出す。
+  **legend に型が無いのと同じ種類のバグ**（届いて復号もされるが誰も塗らない）。
+- **修正**:
+  1. palette に `"inactive": "#969696"` を追加（`VerilogColorPalette` の値）。
+  2. `extension.js` の palette 書き換え判定に **`missingInactiveRule`** を追加。
+     既存ユーザーの settings にも自動で入る（`annotation` / `reference` と同じ扱い）。
+- テスト: `TextMateGrammarTests.TheCommittedPalette_CoversEveryTokenType`
+  （**広告している token type 全部**に色があること + `inactive` が
+  palette の `Inactivated` と一致）。ルールを消すと落ちることを確認済み。
+- **教訓**: 「色が付かない」を TextMate のせいにする前に、
+  **semantic token の色表に載っているか**を見る。token が届いていても
+  色が無ければテーマの色になる。
+
+### Messages の ready (確定)
+
+- **症状**: SystemVerilog Messages が**ずっと wait 状態**で何も出ない。
+- **原因**: `messageView.js` は `tree: null` でページを作り、
+  **`{ type: 'ready' }` を待ってから**最初の `rtl/ui/open` を投げる。
+  ところが **`uiRenderer.js` は `ready` を一度も送っていなかった**
+  （`ready` の送信元が 0 件）。よって `refresh()` が走らない。
+- **修正**: `uiRenderer.js` の末尾で `vscode.postMessage({ type: 'ready' })`。
+  コマンドから開くフォームは tree を最初から持つので、この余分な message は
+  `type` 判定で無視される（害なし）。
+- テスト: `TextMateGrammarTests.TheRenderer_AnnouncesReady_SoTheMessagesPaneCanAsk`
+  （**送信側と受信側の両方**を固定）。
+
+### instance の同一性は TreeItem.id (確定)
+
+- **症状**: 1 ファイルに module A,B,C、別ファイルから A,B,C を instance すると
+  **3 つとも同じシンタックスハイライト**（A のもの）になり、
+  **expand/collapse 状態も共有**される。
+- **server は正しかった（実測）**: 3 node は label / detail / instancePath が
+  別々（`u_a/modA`、`u_b/modB`、`u_c/modC`）で、クリックすると
+  `u_a→modA` / `u_b→modB` / `u_c→modC` と**各自の block だけ**を parse する。
+- **真因はクライアント**: VS Code は `TreeItem` の同一性を
+  **`id` → `resourceUri` → label** の順で決める。`resourceUri` は
+  **cross-project の時だけ**付けていたので、通常の instance 行は
+  **id も resourceUri も無く**、ラベルだけで解決されていた。
+  結果、VS Code は 3 行を**同じ item** とみなし、expand 状態も描画も共有。
+- **修正**: `item.id = nodeKey(element)` を**全ノード**に付ける。
+  `nodeKey` は kind + 所有 file + instance path で、`expandedKeys` /
+  `caretByKey` が既に使っている**ツリー自身の同一性**。
+- **要件 (4) の「instance していない module は初期 collapse」はこれで成立**:
+  `getTreeItem` は `expandedKeys` に**入っている時だけ** `Expanded` を返すので、
+  まだ展開していない node は `Collapsed`。id が共有されている間は
+  「1 つ開くと全部開く」だった。
+- テスト: `MultiBlockInstanceIdentityTests`（4 件）
+  - 3 node が**区別できる**（label / detail / instancePath）
+  - クリックごとに**その module** を parse する（parse 結果は 1 block だけ）
+  - クライアントが**全ノードに id を付ける**
+  - 未展開 node は `Collapsed`（`expandedKeys.has(nodeKey(...))` で分岐）
+  - `item.id` を外すと落ちることを確認済み。
 
 ### Minimum File Open のちらつき (確定)
 
