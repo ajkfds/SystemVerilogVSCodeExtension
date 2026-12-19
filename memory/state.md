@@ -1,6 +1,18 @@
 # 現在の状態
 
-- 最終更新: **Module Instance をクリック→編集したときに子が出ないのを修正**。
+- 最終更新: **メニュー 2 件 + parse log のリアルタイム化**。
+  1. **Remove from Workspace** を Project ノードの右クリックに追加。ホストが
+     `workspace.updateWorkspaceFolders` で外す（**ディスクは触らない**）。
+  2. 右クリックメニューの**行間が広すぎる**のを修正。原因は**行間ではなく
+     group の数**（VS Code は group ごとに区切り線＋余白を描く）。7 → 4 に集約。
+  3. **SystemVerilog Parse Log が完了時にドバっと出る**のを修正。原因は
+     **thread pool の枯渇**（`Task.Run` + `await Task.Delay` は parse 中に
+     ワーカーを取れず flush できない）。**専用スレッド**に変更。
+     実測: 最大空白 **2091 ms → 147 ms**。
+  テスト **651 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「メニュー: Remove from Workspace / group 集約」
+  「parse log は専用スレッドで回す (確定)」。
+- 直前: **Module Instance をクリック→編集したときに子が出ないのを修正**。
   **原因は 2 つ**:
   1. **サーバ**: listing は「既にある parse 結果」から答える（expand を即答にする
      ため）ので、編集後も **instance node のキャッシュが古いまま**だった。
@@ -608,6 +620,61 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### メニュー: Remove from Workspace / group 集約
+
+- **Remove from Workspace**（`MenuId.RemoveFromWorkspace` /
+  `ActionKind.RemoveFromWorkspace`）。**Project ノードだけ**に出る。
+  サブフォルダ / ファイルは root 経由で workspace に属するので「外す」の意味が
+  曖昧（消す？隠す？）であり、削除は既存の Delete 行が担う。
+- **サーバは何も消さない**。`ClientOperation { Kind = "removeWorkspaceFolder" }`
+  を返し、ホストが `vscode.workspace.updateWorkspaceFolders` で外す。
+  **開いている folder 一覧を知っているのはホストだけ**なので、これは
+  create / delete 行と同じ分担。`delete` と**別の kind** にして
+  「ディスクは触らない」ことを型で表している。
+- **クライアント**: `hierarchy.js` の `executeClientOperation` に
+  `removeWorkspaceFolder` を追加（`workspace.fs.delete` は**呼ばない**）。
+- **行間が広すぎる件の原因は行間ではない**。VS Code の context menu は
+  **`group` が変わるたびに区切り線と余白**を描く。トップレベルの group が
+  `010/015/020/040/050/060/070` の **7 個**あったので、10 行程度のメニューに
+  区切りが 6 本入っていた。**`010/020/040/060` の 4 個に集約**
+  （add / 設計操作 / 見る・コピー / 削除系）。行の高さ自体は VS Code が
+  決めるので触れない。
+- テスト: `RemoveFromWorkspaceTests`（6 件）
+  - Project にだけ出る（他は**一覧に出ない**。グレーではなく不在）
+  - 実行すると `removeWorkspaceFolder` を返す（`delete` ではない）
+  - path が無い Project は拒否
+  - クライアントが `updateWorkspaceFolders` を呼び `workspace.fs.delete` を
+    呼ばない
+  - **トップレベルの group が 4 以下**（区切りの本数を固定）
+    → 7 に戻すと落ちる
+
+### parse log は専用スレッドで回す (確定)
+
+- **症状**: Initialize や Simulation Setup の間、SystemVerilog Parse Log が
+  沈黙し、**完了時にドバっと出る**。
+- **原因はバッチではなく thread pool の枯渇**。pump は
+  `Task.Run` + `await Task.Delay(120ms)` で、**flush のたびに pool の
+  ワーカーが要る**。workspace parse が全コアを埋めると、タイマーの継続が
+  **スケジュールされない**ので flush できない。行はその間ずっと queue にある。
+- **実測**（120 ファイル）: 最初の 105 行が +246 ms、そこから
+  **2091 ms 沈黙**、parse 終了時に残りが一括。→ 修正後は
+  **最大空白 147 ms**、24 回の push が parse 中に分散（3.1 s の parse）。
+- **修正**: `Thread`（`IsBackground = true`）+
+  `cancellationToken.WaitHandle.WaitOne(interval)`。継続も pool hop も無いので、
+  pool が埋まっていても目覚める。スレッド 1 本のコストで済む。
+- **テスト**: `LogPumpTimingTests`（2 件）
+  - `TheLogStillArrives_WhileTheThreadPoolIsStarved`: **pool を 1 本に固定して
+    占有**し、その状態で pump が flush することを見る。**時間計測に依存しない**
+    のでマシン速度でフレーキーにならない。
+  - `ThePump_DoesNotRunOnTheThreadPool`: ソースが `Thread` +
+    `IsBackground` で、`Task.Delay(LogFlushInterval` / `Task.Run(async` が
+    **無い**ことを固定。
+  - どちらも pool 実装に戻すと落ちることを確認済み。
+- **最初に書いたテストは撤回**: 実際の `initialize` の経過時間で gap を測る方式は
+  **フルスイートで不安定**だった（他のテストが並列で parse するので機械全体が
+  飽和し、専用スレッドでも即座に走れない）。**pool を枯渇させる**方式に変えて
+  決定論的にした。
 
 ### クリック→編集で子が出ない (確定)
 
