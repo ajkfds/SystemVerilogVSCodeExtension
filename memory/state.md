@@ -1,6 +1,16 @@
 # 現在の状態
 
-- 最終更新: **メニュー 2 件 + parse log のリアルタイム化**。
+- 最終更新: **instance 表示 / instance の parsedDocument / block 折り畳み**（3 件完了）。
+  1. **instance node の Detail が instance 名の二重表示**だったのを
+     **module 名**に修正（`u_mid  u_mid` → `u_mid  mid`）。
+  2. **instance をクリックしたら、その key で parse**し、**他の block を
+     グレーアウト**するようにした（`Inactivated` → semantic token `inactive`）。
+  3. **block 指定での折り畳み**は**既に効いていた**（parser が `AppendBlock`
+     で block 範囲を積んでいる）。ただし**重複した fold 範囲**が出ていたので
+     重複除去を追加。
+  テスト **660 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「instance 表示 / parsedDocument / 折り畳み (確定)」。
+- 直前: **メニュー 2 件 + parse log のリアルタイム化**。
   1. **Remove from Workspace** を Project ノードの右クリックに追加。ホストが
      `workspace.updateWorkspaceFolders` で外す（**ディスクは触らない**）。
   2. 右クリックメニューの**行間が広すぎる**のを修正。原因は**行間ではなく
@@ -620,6 +630,136 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### instance 表示 / parsedDocument / 折り畳み (確定)
+
+#### (1) instance node は `instance 名 + module 名`
+
+- **症状**: `instance name instance name` と出る。
+- **原因**: `DescribeTreeNode` が instance に対して `node.Name`（= instance 名）
+  を返しており、それが **`Detail`** に入っていた。VS Code は
+  **label の後ろに detail を薄く同じ行へ**描くので、instance 名が 2 回続き、
+  **module 名はどこにも出ていなかった**。
+- **修正**: `DescribeNodeDetail` を追加し、instance なら
+  **`InstancedBuildingBlock.Name`（解決済み）または
+  `InstancedBuildingBlockName`** を返す。`Label` は **instance 名のまま**。
+- **label を変えなかった理由**: ツリーの住所系（expand token、
+  `instancePathSegments`、`selectHierarchyNode` の連鎖）は**名前で子を照合する**。
+  ラベルに module 名を混ぜると、その照合が表示形式に依存する。
+  最初 `Label = "<instance> <module>"` で実装したら **31 件**落ちて判明した。
+
+#### (2) instance クリック → その key の parsedDocument + 他 block をグレーアウト
+
+- クリック経路（`rtl/reparse` → `RebuildAsInstance` → `ParseAndApplyInstance`）は
+  **既にその key で parse していた**（`SelectedInstance` に override ごと記録）。
+  足りなかったのは **他の block のグレーアウト**。
+- **`VerilogColorType.Inactivated`（`#969696`）はパレットにあったが、
+  semantic token に写す経路が無かった**（`_ => Reference` に落ちていた）。
+- **修正**:
+  1. `TokenTypes.Inactive`（= 14、**legend の最後**）と
+     `("inactive", Inactivated)` を追加。
+  2. `ParseAndApplyInstance` が `InactivateOtherBlocks` を呼び、
+     **選択した module 以外**の block 範囲（`NameReference` 〜
+     `LastIndexReference`）を buffer の色表に `Inactivated` で塗る。
+  3. `NormalizeTokens` に **`Inactive` は「上書きする cover」** の規則を追加
+     （`DropCovered`）。既存 token と重なるので、素の「重なりは捨てる」規則だと
+     **グレーアウトが丸ごと消える**。`TokenTypePriority` も **-1** にして
+     同一開始位置で**最初に**来るようにした。
+- **踏んだ罠（2 つ）**:
+  - `TokenTypePriority` が `Inactive` を `_ => 12` に落としていたため、
+    同一開始位置で**負けて捨てられていた**。
+  - **legend 配列の順序 = wire の index**。`inactive` を `annotation` の**前**に
+    挿したら、以降の index が 1 つずれて **token が別の型として復号**された
+    （グレーが消え、annotation の色も動く）。**必ず最後に置く**。
+    `TheLegend_MatchesTheTokenTypesEnum` が enum 値と配列を突き合わせて固定。
+- テスト: `InstanceClickParsedDocumentTests`（4 件）
+  - クリック後に**他の module が `inactive`**、**選択した module は違う**
+  - 選択した block は**色が残る**（全部グレーにする実装を弾く）
+  - **override 付きの key** で parse される（`SelectedInstance` に override）
+  - legend と enum の一致
+
+#### (3) block 指定での折り畳み
+
+- **既に効いていた**。parser が building block ごとに `AppendBlock` を呼んでおり
+  （`Module.cs` / `Interface.cs` / `Package.cs` / `Class.cs` / `Program.cs` /
+  `Primitive.cs` / `Checker.cs`）、`GetFoldRegions()` に
+  `module .. endmodule` が入っている。
+  **block 範囲を足すループを実装してみたが、外しても fold 範囲が 1 つも
+  変わらなかった**ので**採用しなかった**（重複の元になるだけ）。
+- **代わりに見つかった実バグ**: **同じ (start, end) の fold が 2 つ**出ていた
+  （module が自分の領域と body の領域の両方を積む）。VS Code は 1 範囲 1 矢印
+  なので**同じ行に矢印が 2 つ**出る。`DeduplicateFoldRanges` で**完全一致のみ**
+  除去（入れ子の fold は別物なので残す）。除去を外すと
+  `Ranges_AreNotDuplicated` が落ちることを確認済み。
+- **parser の制約（未対応・別件）**: **文レベルの `begin/end` は記録されない**
+  （named `begin : label` でも）。したがって always ブロックの中は折り畳めない。
+  fold 側の問題ではなく parser が `AppendBlock` を呼んでいないため。
+- テスト: `FoldingRangeTests`（5 件）: 2 module で 2 fold / function body の
+  fold が module と共存 / **重複なし** / 1 行 fold を返さない・文書外を指さない /
+  package も fold する。
+- **教訓**: 「機能が無い」と決める前に**外して確認する**。block fold は
+  parser 側に既にあり、足したコードは不要だった（テストも通ってしまうので、
+  外して差が出ないことで判断した）。
+
+**3 件まとめて実施中。途中で切れたらここから再開する。**
+
+#### (1) instance node のラベルが逆
+
+- 症状: `instance name instance name` と出る。あるべきは
+  **`instance name module name`**。
+- 原因（調査済み）: `InMemorySystemVerilogCore.CreateTreeNodeDescriptor` が
+  `Label = node.Name`（= instance 名）とし、`Detail = DescribeTreeNode(node)` を
+  別フィールドにしている。VS Code の tree は **label の後ろに detail を薄く出す**
+  ので、instance 名が 2 回続いて見える。module 名が**どこにも出ていない**。
+- 修正方針: **instance node の Label を `"<instance> <module>"`** にする。
+  `Detail` はパス系のまま（file の相対パス）。module 名は
+  `VerilogInstanceItem.InstancedBuildingBlockName`（解決前でも入る）から取る。
+  解決済みなら `InstancedBuildingBlock.Name` を優先。
+- 対象: `SystemVerilogLanguageServer/Server/InMemorySystemVerilogCore.cs`
+  の `CreateTreeNodeDescriptor`。
+- 影響: `Label` をキーにする箇所（`FindNode` 系テスト、`ExpandToken` は
+  **名前で辿る**）に注意。expand token は `child.Name` を使うので
+  **ラベルを変えても壊れない**（確認済み）。
+
+#### (2) instance node クリック時の parsedDocument
+
+- 要件: instance node をクリックしたら**その key 用の parsedDocument** を呼ぶ。
+  複数 module を定義した file の node をクリックしたときは
+  **instantiate された module の parsedDocument** が使われ、
+  **それ以外の module は invalid color（グレーアウト）** であるべき。
+- 現状（調査済み）:
+  - クリックは `rtl/reparse` → `RebuildAsInstance` → `ParseAndApplyInstance` で
+    **instance の key で parse し直す**ところまでは出来ている。
+  - ただし `ParseEngine.ParseInstanceAsync` は
+    **その module だけ**を parse する。file に他の module があっても
+    それらは**色が付かない**（＝無色のまま）。「グレーアウト」にはなっていない。
+  - `VerilogColorType.Inactivated`（`#969696`）は**パレットにある**が、
+    `ColorTypeToTokenType` の `_ => TokenTypes.Reference` に落ちており、
+    **semantic token としてグレーにならない**。
+- 修正方針:
+  1. `Inactivated` 用の token type（`inactive`）を legend に足し、
+     `TokenMap` で `#969696` を割り当てる。
+  2. instance として parse したとき、**対象 module 以外の block** の範囲を
+     `Inactivated` で塗る（parse 結果に色スパンとして載せる）。
+- 対象: `Server/LspHandler.Theme.cs`（legend / TokenColorMap）、
+  `Server/InMemorySystemVerilogCore.cs`（`ColorTypeToTokenType`、
+  `ParseAndApplyInstance` で対象外 block を不活化）。
+
+#### (3) block 指定での折り畳み
+
+- 要件: **parsedDocument の block 指定に基づいて**折り畳める。
+- 現状（調査済み）: `GetFoldingRanges` は
+  `_parsedDocument.VerilogDocument.GetFoldRegions()` を見ている。これは
+  **parser が `AppendBlock` で積んだ領域**で、`begin/end` などの
+  **構文ブロック**であり、**building block（module/interface/...）の範囲ではない**。
+- 修正方針: `ParsedDocument.Root.BuildingBlocks` の各 block の
+  `NameReference.Index` 〜 block の終端から**module 範囲の fold** を作り、
+  既存の fold と**マージ**する（重複は除外）。block の終端は
+  `BuildingBlock` が持つ最後の `IndexReference`（`LastIndexReference`）で取る。
+- 対象: `Server/InMemorySystemVerilogCore.GetFoldingRanges`。
+- 注意: `FoldingRange.Kind` は LSP では `comment` / `region` / `imports` のみ。
+  今は parser の name をそのまま入れているので、**未知の kind は送らない**
+  （クライアントが無視する）。`region` に寄せる。
 
 ### メニュー: Remove from Workspace / group 集約
 

@@ -33,6 +33,7 @@ namespace SystemVerilogLanguageServer.Tests;
 /// pushes spread across the 3.1 s parse.
 /// </para>
 /// </remarks>
+[Collection(ThreadPoolCollection.Name)]
 public class LogPumpTimingTests : IDisposable
 {
     private readonly string _root;
@@ -41,16 +42,6 @@ public class LogPumpTimingTests : IDisposable
     {
         _root = Path.Combine(Path.GetTempPath(), "svlsp_logt_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
-
-        // Enough work that a parse takes well over a second, so a pump that only
-        // runs between parses is obvious.
-        for (int i = 0; i < 120; i++)
-        {
-            System.Text.StringBuilder sb = new("module m" + i + ";\n");
-            for (int k = 0; k < 200; k++) sb.Append("  logic [7:0] w").Append(k).Append(";\n");
-            sb.Append("endmodule\n");
-            File.WriteAllText(Path.Combine(_root, "m" + i + ".sv"), sb.ToString());
-        }
     }
 
     public void Dispose()
