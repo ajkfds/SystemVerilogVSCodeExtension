@@ -225,4 +225,62 @@ public class TextMateGrammarTests
             Assert.Equal("*/", comments.GetProperty("blockComment")[1].GetString());
         }
     }
+
+    /// <summary>
+    /// The TextMate layer must paint the SAME colours as the parser, so the
+    /// hand-over when semantic tokens arrive is invisible.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> With no <c>tokenColorCustomizations</c>, the
+    /// grammar's scopes were coloured by the user's THEME. A keyword was one
+    /// colour while the server was answering and a different one afterwards, and
+    /// - worse - the theme's keyword/comment colour was painted OVER the parser's
+    /// grey "inactive" block, so the grey-out never showed.
+    /// </para>
+    /// <para>
+    /// The rules come from <c>VerilogColorPalette</c>, which is what the semantic
+    /// token rules and the hover labels already use. One source, three consumers.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void TheTextMateRules_UseTheParsersPalette()
+    {
+        JsonElement defaults = ReadJson("package.json")
+            .GetProperty("contributes").GetProperty("configurationDefaults");
+        JsonElement rules = defaults
+            .GetProperty("editor.tokenColorCustomizations")
+            .GetProperty("textMateRules");
+
+        // Collect scope -> colour.
+        Dictionary<string, string> byScope = new(StringComparer.Ordinal);
+        foreach (JsonElement rule in rules.EnumerateArray())
+        {
+            string? colour = rule.GetProperty("settings").GetProperty("foreground").GetString();
+            Assert.False(string.IsNullOrEmpty(colour));
+            foreach (JsonElement scope in rule.GetProperty("scope").EnumerateArray())
+            {
+                byScope[scope.GetString() ?? ""] = colour!;
+            }
+        }
+
+        // The three colours that actually clashed: keywords, comments, numbers.
+        string keyword = SystemVerilogCore.Documents.VerilogColorPalette.ToHex(
+            SystemVerilogCore.Documents.VerilogColorType.Keyword);
+        string comment = SystemVerilogCore.Documents.VerilogColorPalette.ToHex(
+            SystemVerilogCore.Documents.VerilogColorType.Comment);
+        string number = SystemVerilogCore.Documents.VerilogColorPalette.ToHex(
+            SystemVerilogCore.Documents.VerilogColorType.Number);
+
+        Assert.Equal(keyword, byScope["keyword"]);
+        Assert.Equal(comment, byScope["comment"]);
+        Assert.Equal(number, byScope["constant.numeric"]);
+
+        // And no rule may paint something the parser calls Inactivated: that
+        // would cover the grey-out with a grammar colour, which is exactly the
+        // bug this table exists to prevent.
+        string inactive = SystemVerilogCore.Documents.VerilogColorPalette.ToHex(
+            SystemVerilogCore.Documents.VerilogColorType.Inactivated);
+        Assert.DoesNotContain(inactive, byScope.Values);
+    }
 }

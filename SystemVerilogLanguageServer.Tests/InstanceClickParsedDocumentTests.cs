@@ -173,6 +173,27 @@ public class InstanceClickParsedDocumentTests : IDisposable
         // The other block is greyed out ...
         Assert.Contains(tokens, t => t.Line == otherLine && t.Type == "inactive");
 
+        // ... INCLUDING its `module` and `endmodule` keywords.
+        //
+        // Those two were the bug: `Root.skipBlock` started colouring AFTER the
+        // `module` keyword and stopped BEFORE `endmodule`, so a greyed block still
+        // began and ended with a blue keyword. The grey-out then looked broken
+        // rather than "this block is not the one being shown". Pinned on the
+        // keyword's own offset, because "some inactive token exists on the line"
+        // was already true while the keywords stayed blue.
+        InMemoryFile bufferFile = FindFile(handler, multiUri);
+        var buffer = (SystemVerilogCore.Documents.IVerilogTextDocument)bufferFile.CodeDocument;
+        List<(int Start, int Len)> inactiveSpans = buffer.GetColorSpans()
+            .Where(s => (SystemVerilogCore.Documents.VerilogColorType)s.ColorIndex
+                == SystemVerilogCore.Documents.VerilogColorType.Inactivated)
+            .Select(s => (s.Index, s.Length))
+            .ToList();
+
+        int moduleAt = multiText.IndexOf("module other", StringComparison.Ordinal);
+        int endmoduleAt = multiText.LastIndexOf("endmodule", StringComparison.Ordinal);
+        Assert.Contains(inactiveSpans, s => s.Start == moduleAt);
+        Assert.Contains(inactiveSpans, s => s.Start == endmoduleAt);
+
         // ... and the selected block is NOT: it is the code being shown, so it
         // keeps its real colours.
         Assert.DoesNotContain(tokens, t => t.Line == chosenLine && t.Type == "inactive");

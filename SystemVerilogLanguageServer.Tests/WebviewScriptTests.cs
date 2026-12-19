@@ -467,12 +467,105 @@ public class WebviewScriptTests
         // The sweep is limited to the documents this extension serves.
         Assert.Contains("systemverilog", closerBody);
 
-        // ...and openAt consults the injected probe before showing the editor.
+        // ...and openAt consults the injected probe.
         int open = hierarchy.IndexOf("async function openAt", StringComparison.Ordinal);
         Assert.True(open >= 0, "openAt must exist");
         string openBody = hierarchy.Substring(open, hierarchy.Length - open);
         Assert.Contains("minimalOpenProbe()", openBody);
         Assert.Contains("closeOtherEditors", openBody);
+    }
+
+    /// <summary>
+    /// The caret / selection and the expansion state are remembered PER ITEM, so
+    /// switching to another hierarchy item and back restores where the user was.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Why per item and not per file.</b> Two hierarchy nodes can open the same
+    /// file (two instances of one module), and each has its own place. Keying on
+    /// the file would make them share one caret.
+    /// </para>
+    /// <para>
+    /// The key is <c>nodeKey()</c> - kind + owning file + instance path - which
+    /// is the identity the tree already uses for decorations and which survives a
+    /// redraw.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void CaretAndExpansion_AreRememberedPerItem()
+    {
+        string hierarchy = StripComments(ReadScript("hierarchy.js"));
+
+        // the two stores, keyed by the node's own identity
+        Assert.Contains("caretByKey", hierarchy);
+        Assert.Contains("expandedKeys", hierarchy);
+        Assert.Contains("nodeKey(", hierarchy);
+
+        // the caret is remembered when it moves and restored when the item opens
+        Assert.Contains("rememberCaret", hierarchy);
+        Assert.Contains("caretOf", hierarchy);
+        Assert.Contains("onDidChangeTextEditorSelection", hierarchy);
+
+        // The saved caret WINS over the node's declaration position.
+        //
+        // Checked on the DECISION (`saved ? saved.active.line : node.startLine`),
+        // not on the first mention of `node.startLine`: that name also appears in
+        // the log line above, which is not the decision point.
+        int reveal = hierarchy.IndexOf("async function revealAndReparse", StringComparison.Ordinal);
+        Assert.True(reveal >= 0);
+        string revealBody = hierarchy.Substring(
+            reveal, hierarchy.IndexOf("onDidChangeSelection", reveal, StringComparison.Ordinal) - reveal);
+        Assert.Contains("provider.caretOf(", revealBody);
+        Assert.Contains("saved ? saved.active.line : node.startLine", revealBody);
+
+        // expansion is restored from the key, not only tracked for the refresh
+        Assert.Contains("TreeItemCollapsibleState.Expanded", hierarchy);
+        Assert.Contains("expandedKeys.has(nodeKey(", hierarchy);
+    }
+
+    /// <summary>
+    /// The new editor is SHOWN before the old ones are closed, so nothing else is
+    /// painted in between.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported flicker.</b> In minimal-file-open mode, clicking a new
+    /// hierarchy node closed the previous editor first and only then showed the
+    /// new one. VS Code falls back to some other tab for a frame when the active
+    /// tab is closed, so the user saw: old file gone, an unrelated file flash up,
+    /// then the new file. Reordering to "show, then close" means the new editor is
+    /// already active when the sweep runs.
+    /// </para>
+    /// <para>
+    /// The read (<c>openTextDocument</c>) still comes first, so a document that
+    /// cannot be opened leaves the old tabs alone - the property the original
+    /// ordering was chosen for is preserved.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void MinimalFileOpen_ShowsTheNewEditorBeforeClosingTheOld()
+    {
+        string hierarchy = StripComments(ReadScript("hierarchy.js"));
+
+        int open = hierarchy.IndexOf("async function openAt", StringComparison.Ordinal);
+        Assert.True(open >= 0, "openAt must exist");
+        string openBody = hierarchy.Substring(
+            open, hierarchy.IndexOf("module.exports", open, StringComparison.Ordinal) - open);
+
+        int read = openBody.IndexOf("openTextDocument", StringComparison.Ordinal);
+        int show = openBody.IndexOf("showTextDocument", StringComparison.Ordinal);
+        int close = openBody.IndexOf("closeOtherEditors", StringComparison.Ordinal);
+
+        Assert.True(read >= 0 && show >= 0 && close >= 0,
+            "openAt must read, show and close (read=" + read + " show=" + show + " close=" + close + ")");
+
+        // read -> show -> close. Reading first is what keeps a failed open from
+        // destroying the old tabs; showing before closing is the flicker fix.
+        Assert.True(read < show, "the document must be read before it is shown");
+        Assert.True(show < close,
+            "the new editor must be SHOWN before the old ones are closed, "
+            + "otherwise VS Code paints another tab in between (show=" + show
+            + " close=" + close + ")");
     }
 
     /// <summary>

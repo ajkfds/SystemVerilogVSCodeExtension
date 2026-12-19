@@ -1,6 +1,21 @@
 # 現在の状態
 
-- 最終更新: **instance 表示 / instance の parsedDocument / block 折り畳み**（3 件完了）。
+- 最終更新: **3 件完了**（逐次実装 → 最後に全体検証）。
+  1. **Minimum File Open のちらつき**: `openAt` を
+     **read → show → close** の順にした（旧: read → close → show）。
+     旧タブを閉じた瞬間に VS Code が別タブへフォールバックするのが原因。
+  2. **caret / 選択 / expand を item 単位で保持**。`nodeKey()` をキーに
+     `caretByKey` / `expandedKeys` を持ち、Item を切り替えて戻ると
+     **前に選んだ位置**に復元する。
+  3. **TextMate の色を parser のパレットに揃えた**
+     (`editor.tokenColorCustomizations.textMateRules`)。
+     加えて **invalid（グレー）が見えなかった真因**は
+     `Root.skipBlock` が `module` / `endmodule` を塗っていなかったこと。
+  テスト **663 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「Minimum File Open のちらつき (確定)」
+  「caret / 選択 / expand は item 単位 (確定)」
+  「TextMate は parser のパレットに揃える (確定)」。
+- 直前: **instance 表示 / instance の parsedDocument / block 折り畳み**（3 件完了）。
   1. **instance node の Detail が instance 名の二重表示**だったのを
      **module 名**に修正（`u_mid  u_mid` → `u_mid  mid`）。
   2. **instance をクリックしたら、その key で parse**し、**他の block を
@@ -630,6 +645,81 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### Minimum File Open のちらつき (確定)
+
+- **症状**: Minimum File Open で RtlHierarchy の新しい node をクリックすると、
+  **いったん別のファイル/タブが見えてから**新しいファイルが出る。
+- **原因は順序**: `openAt` が
+  `openTextDocument` → `closeOtherEditors` → `showTextDocument` の順だった。
+  **active なタブを閉じると VS Code は別のタブへフォールバック**するので、
+  その 1 フレームが画面に出ていた。
+- **修正**: **read → show → close**。新しい editor を先に active にしてから
+  掃除するので、間に何も描かれない。**read が先**なのは維持
+  （開けなかった時に旧タブを壊さない）。caret 復元は close の後なので影響なし。
+- テスト: `WebviewScriptTests.MinimalFileOpen_ShowsTheNewEditorBeforeClosingTheOld`
+  （`openTextDocument` < `showTextDocument` < `closeOtherEditors` の順を固定）。
+
+### caret / 選択 / expand は item 単位 (確定)
+
+- **要件**: caret 位置・選択範囲・expand/collapse を **VerilogItem 単位**で保持し、
+  RtlHierarchy で item を切り替えたら**前に選んだ位置を復元**する。
+- **キーは `nodeKey()`**（kind + 所有 file + instance path）。ツリーが既に
+  decoration の同一性に使っている値で、**redraw を跨いで安定**する。
+  **file 単位にしない**: 同じ file を開く 2 つの instance node は
+  **別々の場所**を持つべき。
+- **保持するもの**（`HierarchyProvider`）:
+  - `caretByKey: Map<key, {anchor, active}>` — **点ではなく範囲**も持つ
+    （ユーザーが範囲選択していたらそれも「居た場所」）。
+  - `expandedKeys: Set<key>` — `getTreeItem` が `Expanded` を返すため。
+  - `expandedNodes: Set<item>` — `refreshTree` が **fire する対象**。
+    **2 つ要る**: fire は object、復元は key。
+- **保存**: `onDidChangeTextEditorSelection` が `provider.activeItem`
+  （クリックで設定）に対して記録する。**同じ uri の editor の時だけ**
+  （無関係なタブの caret で上書きしない）。
+- **復元**: `revealAndReparse` が `provider.caretOf(node)` を引き、
+  **あれば node の宣言位置より優先**する。`openAt` に
+  `savedSelection` を渡して `Selection(anchor, active)` を作る。
+- **踏んだ罠**: `getTreeItem` で `expandedNodes.has(nodeKey(...))` と書いて
+  しまい（item の Set に key を問い合わせる）、**常に false** で復元しなかった。
+  テストが検出。**item 用と key 用を分けている**ことが要点。
+- テスト: `WebviewScriptTests.CaretAndExpansion_AreRememberedPerItem`。
+- **限界**: これは**クライアント側の view 状態**。server は
+  「どの caret に居たか」を知り得ないので、保持はホストの責務（設計方針どおり）。
+
+### TextMate は parser のパレットに揃える (確定)
+
+- **症状 2 つ**:
+  1. TextMate の色が parser の色と**違う**ので、server の答えが来た瞬間に
+     **色が変わる**（変な色に見える）。
+  2. **invalid（グレー）が見えない**。
+- **症状 1 の原因**: `contributes.configurationDefaults` に
+  `tokenColorCustomizations` が**無かった**ので、grammar の scope は
+  **ユーザーのテーマ**が塗っていた。semantic token の規則
+  (`semanticTokenColorCustomizations`) は server のパレットなので、**2 つの出所**。
+- **修正**: `editor.tokenColorCustomizations.textMateRules` を追加し、
+  keyword / comment / string / number / system task / directive を
+  **`VerilogColorPalette` の値**に揃えた。palette は semantic token と
+  hover label が既に使っている**同じ表**。
+- **症状 2 の真因は TextMate ではなく parser**: `Root.skipBlock` が
+  **`module` keyword を塗らずに `MoveNext()` していた**（開始が keyword の後）し、
+  **`endmodule` は loop が `break` した後に素通り**していた。よって
+  グレー block の**最初と最後だけ青**く残り、「壊れて見える」状態だった。
+  → `skipBlock` で **keyword と `endmodule` も `Inactivated`** にする。
+- **実測（probe、6 行の file）**: 修正前 line3 は `keyword@0+6` + inactive が
+  7 以降、line5 は `keyword@0+9`。修正後は **line3 inactive 38/44 chars
+  （keyword 含む）、line5 9/9**、競合 token 0。
+- **`InactivateOtherBlocks` は不要だった（撤回）**。instance parse 後の
+  `Root.BuildingBlocks` には**選択した block しか入っていない**ので
+  ループが空振りしていた（probe で判明）。グレーは**parser が出している**。
+  跡地にその旨をコメントで残した。
+- テスト:
+  - `TextMateGrammarTests.TheTextMateRules_UseTheParsersPalette`
+    （keyword / comment / number が palette と一致、`Inactivated` の色を
+    grammar が塗っていないこと）
+  - `InstanceClickParsedDocumentTests.ClickingAnInstance_GreysOutTheOtherBlocks`
+    に「**`module` / `endmodule` の offset が inactive**」を追加。
+    `skipBlock` の修正を戻すと落ちることを確認済み。
 
 ### instance 表示 / parsedDocument / 折り畳み (確定)
 
