@@ -1,6 +1,17 @@
 # 現在の状態
 
-- 最終更新: **TextMate の軽量 grammar を最初の層として追加**（キーワードとコメントだけ）。
+- 最終更新: **Module Instance をクリック→編集したときに子が出ないのを修正**。
+  **原因は 2 つ**:
+  1. **サーバ**: listing は「既にある parse 結果」から答える（expand を即答にする
+     ため）ので、編集後も **instance node のキャッシュが古いまま**だった。
+     `didChange` が push する前に、その file が宣言する block の instance node を
+      **re-parse する**ようにした（`RefreshInstanceLevels`）。
+  2. **クライアント**: `refreshTree()` が `fire(undefined)` = **root だけ**を
+     invalidate していた。展開済みの node は再取得されない。
+     **展開済み node を覚えて個別に fire** するようにした。
+  テスト **643 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「クリック→編集で子が出ない (確定)」。
+- 直前: **TextMate の軽量 grammar を最初の層として追加**（キーワードとコメントだけ）。
   semantic token は**サーバ往復が要る**ので、ファイルを開いた瞬間は無色だった。
   VS Code は semantic token を TextMate の**上に**描くので、
   `syntaxes/*.tmLanguage.json` が下敷きになり、parser の答えが来た時点で
@@ -597,6 +608,45 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### クリック→編集で子が出ない (確定)
+
+- **症状**: RTL Hierarchy で Module Instance をクリックし、その module を編集
+  （中に instance を追加）しても、**クリックした node の子が増えない**。
+  collapse / expand し直すと出る。
+- **原因は 2 つあり、両方直した**（片方だけでは直らない）:
+  1. **サーバ側**: listing (`BuildFileNodes`) は
+     `GetHierarchyChildrenFromCurrentParse` = **既にある parse 結果から答える**。
+     instance node は**自分専用の override 付き parse を node にキャッシュ**しており、
+     その key に**テキストが入らない**。よって編集後もキャッシュは古い。
+     `didChange` は push していたが、**push の時点で level は古いまま**だったので、
+     クライアントは古い結果を取り直して終わっていた（誰も再要求しない）。
+  2. **クライアント側**: `refreshTree()` が
+     `_onDidChangeTreeData.fire(undefined)` = **root だけ**を invalidate。
+     VS Code は `getChildren(undefined)` だけを再要求し、**展開済みの node は
+     キャッシュした子のまま**。編集対象の node は何階層も下なので**一度も
+     再要求されない**。
+- **修正（サーバ）**: `didChange` の shape 比較で push する直前に
+  `RefreshInstanceLevels(file)`。編集された file が**宣言する** block の
+  instance node を `ReparseRequested` にして `ParseIfNeeded` を呼ぶ
+  （= 既存の re-parse-request 機構をそのまま使う）。
+- **【重要】判定は `InstancedBuildingBlock.File`**（宣言側の file）。
+  `SourceItem` は**instantiation が書かれた file**（親から継承）なので、
+  それで比較すると**何も refresh されない**（実測で level が変わらなかった）。
+- **修正（クライアント）**: `expandedNodes`（`Set`）を持ち、
+  `onDidExpandElement` で追加 / `onDidCollapseElement` で削除。
+  `refreshTree()` が **root + 展開済み node 全部**を fire する。
+  VS Code は「展開済み node 一覧」を返す API を持たないので、こちらで覚えるしかない。
+- **実測（修正前→後）**: 追加した instance が
+  `afterImmediate=[u_leaf_a]` → `[u_leaf_a,u_leaf_b]`。
+  テストは**編集直後の 1 回目の listing** で assert する（後から直る実装を弾くため）。
+- テスト:
+  - `ClickThenEditHierarchyTests`（5 件）: 追加が即座に出る / invalidation は出る /
+    **構造が変わらない編集では push しない**（キーストロークごとの再取得を防ぐ
+    ガードの維持）/ 削除も反映 / **2 つの親**から使われる module は両方更新。
+    `RefreshInstanceLevels` を外すと 3 件落ちることを確認済み。
+  - `WebviewScriptTests.HierarchyRefresh_InvalidatesEveryExpandedNode`。
+    `for (const node of this.expandedNodes)` を外すと落ちることを確認済み。
 
 ### 強調表示は 2 層 (確定)
 

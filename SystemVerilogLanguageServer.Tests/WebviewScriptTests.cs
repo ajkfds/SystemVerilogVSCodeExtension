@@ -978,6 +978,47 @@ public class WebviewScriptTests
         Assert.Contains("reparseAndRefresh(", text);
     }
 
+    /// <summary>
+    /// A server-driven redraw must invalidate every EXPANDED node, not just the
+    /// root.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> After clicking a module instance and editing
+    /// its source, the new child never appeared in the tree - the server had it,
+    /// the view did not show it.
+    /// </para>
+    /// <para>
+    /// <b>Why firing the root is not enough.</b>
+    /// <c>onDidChangeTreeData.fire(undefined)</c> invalidates the ROOT, so VS
+    /// Code re-asks <c>getChildren(undefined)</c> and every node the user has
+    /// expanded keeps the children it fetched earlier. The node being edited is
+    /// several levels down, so it was never re-requested. VS Code offers no
+    /// "list the expanded nodes" API, so the provider has to remember them.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void HierarchyRefresh_InvalidatesEveryExpandedNode()
+    {
+        string text = StripComments(ReadScript("hierarchy.js"));
+
+        // The set of expanded nodes is kept ...
+        Assert.Contains("expandedNodes", text);
+        Assert.Contains("new Set()", text);
+
+        // ... filled from the expand event and emptied on collapse ...
+        Assert.Contains("expandedNodes.add(", text);
+        Assert.Contains("expandedNodes.delete(", text);
+
+        // ... and refreshTree fires each of them, not only the root.
+        int refreshTreeStart = text.IndexOf("refreshTree()", StringComparison.Ordinal);
+        Assert.True(refreshTreeStart >= 0, "refreshTree is missing");
+        string refreshTree = text.Substring(refreshTreeStart, 700);
+        Assert.Contains("_onDidChangeTreeData.fire(undefined)", refreshTree);
+        Assert.Contains("for (const node of this.expandedNodes)", refreshTree);
+        Assert.Contains("_onDidChangeTreeData.fire(node)", refreshTree);
+    }
+
     // ------------------------------------------------------------------
     // bracket counting (regex / template literals aware)
     // ------------------------------------------------------------------
