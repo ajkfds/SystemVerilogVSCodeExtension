@@ -1,6 +1,15 @@
 # 現在の状態
 
-- 最終更新: **SampleRtl/ParseTest に parse test 用 RTL を追加**（~100 module）。
+- 最終更新: **TextMate の軽量 grammar を最初の層として追加**（キーワードとコメントだけ）。
+  semantic token は**サーバ往復が要る**ので、ファイルを開いた瞬間は無色だった。
+  VS Code は semantic token を TextMate の**上に**描くので、
+  `syntaxes/*.tmLanguage.json` が下敷きになり、parser の答えが来た時点で
+  同じ語が権威的な色に置き換わる。**識別子は色付けしない**（net か register かは
+  text から決まらない = 推測すると画面で色が変わる）。
+  `language-configuration.json` も登録（`Ctrl+/` と括弧整合のため）。
+  テスト **637 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「強調表示は 2 層 (確定)」。
+- 直前: **SampleRtl/ParseTest に parse test 用 RTL を追加**（~100 module）。
   generate（for / if）、interface（module instance 入り）、package / class /
   program、FSM、memory、DSP、peripheral、`specify` / `defparam` / 属性 / assertion
   などを網羅。**エラー 0 件**で parse できることを実測で確認済み。
@@ -588,6 +597,44 @@
   内側 (+1) を指す。**メッセージだけの位置でも同じ判定**なので、その場合は
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
+
+### 強調表示は 2 層 (確定)
+
+- **層の順序が全て**: VS Code は semantic token を **TextMate の上に**描く。
+  だから TextMate を「下敷き」に置くと、
+  1. **ファイルを開いた瞬間** = TextMate（ローカルで完結、往復なし）
+  2. **parser の答えが来た後** = semantic token（権威）
+  と自然に切り替わる。**オフにする設定は要らない**（同じ語の色が後から
+  上書きされるだけ）。
+- **下敷きは浅く保つ**。色付けするのは **キーワード / コメント / 文字列 / 数値**
+  だけ。**識別子・型・ポート・パラメータは色付けしない**。
+  理由は hover grammar を廃止した理由と同じ: net か register かは
+  **parser が解決した結果でしか決まらない**ので、text から推測すると
+  **間違った色 → 後で正しい色に変わる**（画面でチラつく）。
+- **grammar は言語ごとに分ける**（`source.systemverilog.lightweight` /
+  `source.verilog.lightweight`）。1 つを共用すると `.v` で `logic` や
+  `always_ff` がキーワード扱いになり、parser と食い違う。
+- **scope 名に `lightweight` を入れる**。semantic token の型名
+  (`keyword` / `comment` / ...) と**同じ名前にしない**。
+  `editor.semanticTokenColorCustomizations` は**名前で**照合するので、
+  同名にすると 2 層が区別できず「どちらの色か」が分からなくなる。
+- **`language-configuration.json` も登録**。これが無いと `Ctrl+/` が効かず
+  （server はコメント設定を提供していない）、括弧整合も効かない。
+  同じ「server の答えより前」の層。
+- **`TextMateGrammarTests`（7 件）が契約を固定**:
+  grammar が宣言され**ファイルが存在して JSON として読める**（パス誤りは
+  VS Code が黙って無視する = 「機能を足していない」のと同じ見え方になる）、
+  **正規表現が全部コンパイルできる**、キーワードが**語境界を守る**
+  （`my_module_x` に `module` が当たらない）、Verilog grammar が
+  SystemVerilog 専用語を**持たない**、scope 名が token 型名でない、
+  両言語にコメント設定がある。
+- **正規表現は実際に検証した**（一時 probe）: `8'hFF` / `4'b10x0` / `32'd1_000` /
+  `12'sd5` が literal に当たり、`my_signal` は当たらない。`/* */` は複数行に
+  跨り、`//` は改行で止まる。**probe は確認後に削除**。
+- **`package.json` の generator は無関係**: `HierarchyMenuManifest` は
+  `commands` / `submenus` / `menus` だけを splice するので、
+  `grammars` / `languages` / `configurationDefaults` は触られない
+  （`--check-hierarchy-menu-manifest` が up to date のままであることで確認）。
 
 ### ParseTest は parse の入力 (確定)
 
