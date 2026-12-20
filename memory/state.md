@@ -1,6 +1,19 @@
 # 現在の状態
 
-- 最終更新: **4 件完了**（逐次実装 → 最後に全体検証）。
+- 最終更新: **2 件完了**（逐次実装 → 最後に全体検証）。
+  1. **instance ごとの invalid は直った**（前回の `inactive` palette +
+     `TreeItem.id` + `ResetParserOutput` で確定。ユーザー確認済み）。
+  2. **Messages が wait のまま**。**原因は 2 つで、どちらも順序**:
+     (a) `webview.html` を `onDidReceiveMessage` **より先**に設定していたので、
+     ページが `ready` を投げた時点に受信者が居らず**捨てられた**（受信者が居ない
+     message は VS Code が落とす）。(b) `webview.postMessage` は**キューしない**
+     ので、ページの script が動く前の応答は `false` で**捨てられる**。
+     受信者を先に付け、届かなかった tree を `pendingTree` に保持して
+     `ready` で送り直す形にした。**実機ログで `messages: refresh ...` を出す**。
+  テスト **673 件合格**、`dotnet build` 0 エラー（`-p:BaseOutputPath` で
+  起動中 wrapper のロックを回避）。詳細は下の
+  「Messages は listener を先に付け、届かない tree を保持する (確定)」。
+- 直前: **4 件完了**。
   1. **invalid 領域に色が乗っていた**。真因は **TextMate ではなく
      `configurationDefaults` の palette に `inactive` ルールが無かった**こと
      （server は灰色 token を送っていた。実測で inactive span は block の
@@ -8,6 +21,7 @@
      自動で書き直す。
   2. **Messages が wait のまま**。`messageView.js` が待つ `{type:'ready'}` を
      **`uiRenderer.js` が送っていなかった**（送信元 0 件）。追加。
+     → **これだけでは足りなかった**（上の 2 件目）。
   3. **A,B,C が同じハイライト / 同じ expand 状態**。server は正しかった
      （`u_a→modA` 等、各 parse は自分の block だけ）。**クライアントが
      `TreeItem.id` を設定していなかった**ため VS Code が 3 行を同一 item と
@@ -663,6 +677,25 @@
   popup が出ない。
 - 既存の hover テスト 5 件は building block / annotation / Detail の回帰として残る。
 
+### instance の色は semanticTokens/refresh で取り直す (確定)
+
+- **症状（報告）**: 1 ファイルに module A,B,C、別ファイルから A,B,C を instance。
+  A,B,C のどれをクリックしても**全 module が invalid** になる。caret は移動するが
+  **block の色 / collapse 状態は変わらない**。
+- **原因**: `rtl/reparse` はサーバ側で**その key で parse し直す**が、
+  **VS Code は semantic tokens を取り直さない**。`provideDocumentSemanticTokens`
+  は VS Code が要求した時だけ走り、テキストが変わっていなければ再要求されない。
+  よって**最初のクリックの色（全部 inactive）が画面に残る**。
+  `semanticTokens/refresh` を**サーバが push していなかった**（送信元 0 件）。
+- **修正**: サーバが parse し直したら `semanticTokens/refresh` を push する。
+  クライアントは `client.onNotification('semanticTokens/refresh')` で
+  `vscode.commands.executeCommand('editor.action.refreshSemanticTokens')` を実行。
+  **全 editor ではなく対象 URI の editor だけ**（`vscode.window.visibleTextEditors`
+  から該当 URI を探す）。
+- あわせて **`ResetParserOutput`**（色スパン / fold の累積）を入れた
+  （`Colors` / `FoldRegions` が append-only で、クリックごとに 72 → 111 → 150 と
+  積み上がっていた）。
+
 ### invalid は palette の欠落 (確定)
 
 - **症状**: instance の対象外 module / `ifdef` の対象外 block が invalid
@@ -685,6 +718,46 @@
 - **教訓**: 「色が付かない」を TextMate のせいにする前に、
   **semantic token の色表に載っているか**を見る。token が届いていても
   色が無ければテーマの色になる。
+
+### Messages は listener を先に付け、届かない tree を保持する (確定)
+
+- **症状**: `uiRenderer.js` に `ready` の送信を足した後も、Messages は
+  **wait のまま何も出ず、ログにも何も出ない**（= 要求が走っていないか、
+  応答が捨てられた）。
+- **原因は 2 つで、どちらも順序**:
+  1. **受信者を付ける前にページを読み込んでいた**。`resolveWebviewView` が
+     `webview.html = ...` を設定してから `onDidReceiveMessage` を付けていた。
+     ページは `ready` を**最後の 1 文**で投げるので、受信者が居ない瞬間に
+     投げると **VS Code はその message を落とす**（購読が無い message は
+     捨てられる）。よって `refresh()` が一度も走らなかった。
+  2. **`webview.postMessage` はキューしない**。ページの script が動く前の
+     送信は `false` を返して**破棄**される。受信者を先に付けても、
+     `refresh()` の応答は**ページのロードと競争**するので、最初の tree は
+     ほぼ確実に捨てられる。捨てられた後は誰も再要求しないので、
+     ペインは永久に空のまま。
+- **修正**:
+  - `onDidReceiveMessage` を **`html` 代入より前**に付ける。
+  - `post(tree, tones)` を新設し、`pageReady` でない / `postMessage` が
+    `false` を返した tree は **`pendingTree` に保持**する。
+  - `ready` を受けたら `pageReady = true` → `pendingTree` を送る →
+    `refresh()`（最新を必ず取り直す）。
+  - `resolveWebviewView` は毎回 `pageReady` / `pendingTree` を**捨てる**
+    （新しいページは古いページの未描画分を引き継がない）。
+- **`git:` document を active として無視する**。ログに
+  `didOpen: git:/d%3A/.../pt_mid.sv.git?{...}` が出ていた。diff ビュー等の
+  **file でない document** が active になると、`active` スコープの照合
+  （`file.Id` との**完全一致**）が必ず外れる。`setActiveUri` は
+  **`file:` scheme 以外を無視**し、最後の実ファイルを保つ。
+- **ログを足した**: `messages: refresh scope=... uri=... pageReady=...` と
+  `messages: open returned tree=... panelId=...`。「空のペイン」が
+  **要求していない**のか**応答が捨てられた**のかをログだけで切り分けられる。
+- テスト: `TextMateGrammarTests
+  .TheMessagesPane_ListensBeforeLoadingAndBuffersAnUndeliveredTree`
+  （listener が `html` より前 / `pendingTree` / `pageReady` / `post(` を固定。
+  **旧コードでは落ちることを確認済み**）。
+- **教訓**: webview は「送った」と「届いた」が違う。**購読を先に付け、
+  届かなかったものは保持して再送する**。`postMessage` の戻り値を無視すると、
+  失敗がログにも出ないまま機能だけが消える。
 
 ### Messages の ready (確定)
 

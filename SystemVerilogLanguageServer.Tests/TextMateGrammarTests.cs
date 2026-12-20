@@ -254,6 +254,53 @@ public class TextMateGrammarTests
         Assert.Contains("message.type === 'ready'", ReadScript("messageView.js"));
     }
 
+    /// <summary>
+    /// The Messages pane must LISTEN before the page is loaded, and must hold a
+    /// tree the page could not yet receive.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> With the sender in place the pane still sat
+    /// on "waiting" with an empty body, and nothing was logged - i.e. the
+    /// request either never ran or its answer was thrown away.
+    /// </para>
+    /// <para>
+    /// <b>Two causes, both ordering.</b> First, <c>webview.html</c> was assigned
+    /// before <c>onDidReceiveMessage</c> was attached, so the page could load
+    /// and post <c>ready</c> while no listener existed - VS Code drops a
+    /// message nobody listens for, and <c>refresh()</c> never ran. Second, even
+    /// once it ran, <c>webview.postMessage</c> does not QUEUE: posting to a page
+    /// whose script is not up resolves to false and the message is discarded, so
+    /// the answer to that first <c>rtl/ui/open</c> was lost. The pane then had
+    /// no reason to ask again.
+    /// </para>
+    /// <para>
+    /// Pinned structurally, because the failure mode is invisible: the code is
+    /// valid either way and the pane simply stays blank.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void TheMessagesPane_ListensBeforeLoadingAndBuffersAnUndeliveredTree()
+    {
+        string text = ReadScript("messageView.js");
+
+        // 1. The listener is attached before the page is assigned.
+        int listen = text.IndexOf("onDidReceiveMessage", StringComparison.Ordinal);
+        int assign = text.IndexOf("webviewView.webview.html =", StringComparison.Ordinal);
+        Assert.True(listen >= 0, "messageView.js must listen for webview messages");
+        Assert.True(assign >= 0, "messageView.js must build the page");
+        Assert.True(listen < assign,
+            "the message listener must be attached BEFORE the page is loaded, " +
+            "or the page's `ready` announcement is dropped");
+
+        // 2. An undelivered tree is kept and flushed on `ready`.
+        Assert.Contains("pendingTree", text);
+        Assert.Contains("this.pageReady = true", text);
+        Assert.Contains("this.post(", text);
+        // ... and the post checks whether the page accepted it.
+        Assert.Contains("postMessage({ type: 'render', tree, tones })", text);
+    }
+
     /// <summary>Reads a script from the extension folder.</summary>
     private static string ReadScript(string name)
     {

@@ -11,6 +11,9 @@
 		},
 		{
 			"path": "ParseTest"
+		},
+		{
+			"path": "../../../Repository/scr1"
 		}
 	],
 	"settings": {}

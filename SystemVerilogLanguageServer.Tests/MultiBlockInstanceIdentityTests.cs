@@ -164,6 +164,165 @@ public class MultiBlockInstanceIdentityTests : IDisposable
     }
 
     /// <summary>
+    /// Clicking A, then B, then C greys out only the two NOT selected - each
+    /// click must replace the previous colour table, not add to it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> Clicking any of A / B / C greyed out ALL
+    /// modules, including the one just clicked.
+    /// </para>
+    /// <para>
+    /// <b>The cause.</b> <c>EditableTextDocument.Colors</c> and
+    /// <c>FoldRegions</c> are append-only while a parse runs and nothing cleared
+    /// them, so a re-parse stacked its spans on top of the previous parse's.
+    /// Measured for three clicks in a row: <b>72 → 111 → 150</b> colour spans
+    /// (28 → 56 → 84 inactive) and <b>6 → 9 → 12</b> fold regions. After the
+    /// second click the first click's "modA is inactive" span was still there,
+    /// so modA was grey even while it was the selected block.
+    /// </para>
+    /// <para>
+    /// Pinned on the span COUNT (must not grow) and on WHICH module is grey,
+    /// because a fix that merely cleared everything would fail the second check.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void ClickingEachInstance_GreysOnlyTheOtherModules()
+    {
+        (string abcUri, string topUri) = WriteDesign();
+        LspHandler handler = CreateHandler(out _);
+        OpenAll(handler, abcUri, topUri);
+
+        string abcText = File.ReadAllText(Path.Combine(_root, "abc.sv"));
+        string[] lines = abcText.Split('\n');
+        int LineStart(int line)
+        {
+            int start = 0;
+            for (int i = 0; i < line; i++) start += lines[i].Length + 1;
+            return start;
+        }
+
+        int spanCount = -1;
+        int foldCount = -1;
+
+        foreach ((string Segment, string Module, int Line) in new[]
+                 {
+                     ("u_a", "modA", 0), ("u_b", "modB", 3), ("u_c", "modC", 6),
+                 })
+        {
+            Request(handler, "rtl/reparse", new
+            {
+                uri = abcUri,
+                parentUri = topUri,
+                instancePathSegments = new[] { Segment },
+            });
+
+            InMemoryFile file = FindFile(handler, abcUri);
+            var document = (SystemVerilogCore.Documents.IVerilogTextDocument)file.CodeDocument;
+
+            // The table must be REPLACED, not appended to.
+            int spans = document.GetColorSpans().Count;
+            int folds = document.GetFoldRegions().Count;
+            if (spanCount < 0)
+            {
+                spanCount = spans;
+                foldCount = folds;
+            }
+            Assert.Equal(spanCount, spans);
+            Assert.Equal(foldCount, folds);
+
+            // And the grey must cover the OTHER two modules, not the selected one.
+            foreach ((string Name, int ModuleLine) in new[] { ("modA", 0), ("modB", 3), ("modC", 6) })
+            {
+                int start = LineStart(ModuleLine);
+                bool grey = document.GetColorSpans().Any(s =>
+                    (SystemVerilogCore.Documents.VerilogColorType)s.ColorIndex
+                        == SystemVerilogCore.Documents.VerilogColorType.Inactivated
+                    && s.Index <= start && start < s.Index + s.Length);
+
+                if (Name == Module)
+                {
+                    Assert.False(grey, Name + " is the SELECTED block and must not be grey (after " + Segment + ")");
+                }
+                else
+                {
+                    Assert.True(grey, Name + " must be grey while " + Module + " is selected");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Each click reports the OTHER blocks' line ranges, so the editor can fold
+    /// them and leave only the selected module open.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported wish.</b> With several modules in one file, the blocks
+    /// other than the instantiated one should start collapsed.
+    /// </para>
+    /// <para>
+    /// <b>Why the server has to say which.</b> "Which block is the document being
+    /// shown as" is parse knowledge - the file was parsed AS
+    /// <c>SelectedInstance.ModuleName</c> - so the client cannot derive it. The
+    /// ranges travel with the <c>rtl/reparse</c> reply and the client only folds.
+    /// </para>
+    /// <para>
+    /// <b>The ranges come from the parser's block fold regions, not from
+    /// <c>Root.BuildingBlocks</c>.</b> An instance parse registers ONLY the
+    /// selected block (the others are skipped by <c>Root.skipBlock</c>), so
+    /// iterating the block list and skipping the selected name returned nothing -
+    /// measured as empty ranges for all three clicks.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void ClickingEachInstance_ReportsTheOtherBlocksToFold()
+    {
+        (string abcUri, string topUri) = WriteDesign();
+        LspHandler handler = CreateHandler(out _);
+        OpenAll(handler, abcUri, topUri);
+
+        // abc.sv: modA 0-2, modB 3-5, modC 6-8
+        foreach ((string Segment, int[] ExpectedStarts) in new[]
+                 {
+                     ("u_a", new[] { 3, 6 }),   // fold modB, modC
+                     ("u_b", new[] { 0, 6 }),   // fold modA, modC
+                     ("u_c", new[] { 0, 3 }),   // fold modA, modB
+                 })
+        {
+            JsonElement result = Request(handler, "rtl/reparse", new
+            {
+                uri = abcUri,
+                parentUri = topUri,
+                instancePathSegments = new[] { Segment },
+            });
+
+            List<int> starts = result.GetProperty("foldRanges").EnumerateArray()
+                .Select(r => r.GetProperty("startLine").GetInt32())
+                .OrderBy(v => v)
+                .ToList();
+
+            Assert.Equal(ExpectedStarts, starts);
+        }
+    }
+
+    /// <summary>
+    /// A plain file click folds nothing: nothing is "secondary" without a
+    /// selected instance, and folding the user's own folds away would be wrong.
+    /// </summary>
+    [Fact]
+    public void ClickingAFile_ReportsNoFoldRanges()
+    {
+        (string abcUri, _) = WriteDesign();
+        LspHandler handler = CreateHandler(out _);
+        OpenAll(handler, abcUri, new Uri(Path.Combine(_root, "top.sv")).AbsoluteUri);
+
+        JsonElement result = Request(handler, "rtl/reparse", new { uri = abcUri });
+
+        Assert.Empty(result.GetProperty("foldRanges").EnumerateArray());
+    }
+
+    /// <summary>
     /// Clicking each instance parses the file AS that module - not as the first
     /// one, and not as the plain file.
     /// </summary>

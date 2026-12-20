@@ -120,7 +120,7 @@ module pt_adder_stage #(
                 .sum (sum_comb),
                 .cout()
             );
-
+            
             pt_register #(.W(W)) u_pipe (
                 .clk   (clk),
                 .rst_n (rst_n),
