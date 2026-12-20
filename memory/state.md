@@ -3,16 +3,20 @@
 - 最終更新: **2 件完了**（逐次実装 → 最後に全体検証）。
   1. **instance ごとの invalid は直った**（前回の `inactive` palette +
      `TreeItem.id` + `ResetParserOutput` で確定。ユーザー確認済み）。
-  2. **Messages が wait のまま**。**原因は 2 つで、どちらも順序**:
+  2. **Messages が wait のまま**。**原因は 3 つで、すべて順序**:
      (a) `webview.html` を `onDidReceiveMessage` **より先**に設定していたので、
-     ページが `ready` を投げた時点に受信者が居らず**捨てられた**（受信者が居ない
-     message は VS Code が落とす）。(b) `webview.postMessage` は**キューしない**
-     ので、ページの script が動く前の応答は `false` で**捨てられる**。
-     受信者を先に付け、届かなかった tree を `pendingTree` に保持して
-     `ready` で送り直す形にした。**実機ログで `messages: refresh ...` を出す**。
+     ページが `ready` を投げた時点に受信者が居らず**捨てられた**。
+     (b) `webview.postMessage` は**キューしない**ので、ページの script が
+     動く前の応答は `false` で**捨てられる**。
+     (c) **`resolveWebviewView` が `await` を挟んでいた**ため、サーバの応答が
+     返るまで**ページが存在しなかった**（応答が返らなければ永久に空）。
+     最終形: **ページは同期で必ず代入**（中身は「Collecting messages...」の
+     待機ツリー）→ 応答は `post()` が「届くまで保持」して `ready` で送る。
+     **実機ログに `messages: resolveWebviewView called` / `page assigned` /
+     `open returned tree=...` を出す**。
   テスト **673 件合格**、`dotnet build` 0 エラー（`-p:BaseOutputPath` で
   起動中 wrapper のロックを回避）。詳細は下の
-  「Messages は listener を先に付け、届かない tree を保持する (確定)」。
+  「Messages は同期でページを出し、届かない tree を保持する (確定)」。
 - 直前: **4 件完了**。
   1. **invalid 領域に色が乗っていた**。真因は **TextMate ではなく
      `configurationDefaults` の palette に `inactive` ルールが無かった**こと
@@ -719,12 +723,11 @@
   **semantic token の色表に載っているか**を見る。token が届いていても
   色が無ければテーマの色になる。
 
-### Messages は listener を先に付け、届かない tree を保持する (確定)
+### Messages は同期でページを出し、届かない tree を保持する (確定)
 
 - **症状**: `uiRenderer.js` に `ready` の送信を足した後も、Messages は
-  **wait のまま何も出ず、ログにも何も出ない**（= 要求が走っていないか、
-  応答が捨てられた）。
-- **原因は 2 つで、どちらも順序**:
+  **wait のまま何も出ず、ログにも 1 行も出ない**（= 要求が走っていない）。
+- **原因は 3 つで、すべて順序**:
   1. **受信者を付ける前にページを読み込んでいた**。`resolveWebviewView` が
      `webview.html = ...` を設定してから `onDidReceiveMessage` を付けていた。
      ページは `ready` を**最後の 1 文**で投げるので、受信者が居ない瞬間に
@@ -733,31 +736,47 @@
   2. **`webview.postMessage` はキューしない**。ページの script が動く前の
      送信は `false` を返して**破棄**される。受信者を先に付けても、
      `refresh()` の応答は**ページのロードと競争**するので、最初の tree は
-     ほぼ確実に捨てられる。捨てられた後は誰も再要求しないので、
-     ペインは永久に空のまま。
-- **修正**:
-  - `onDidReceiveMessage` を **`html` 代入より前**に付ける。
-  - `post(tree, tones)` を新設し、`pageReady` でない / `postMessage` が
-    `false` を返した tree は **`pendingTree` に保持**する。
-  - `ready` を受けたら `pageReady = true` → `pendingTree` を送る →
-    `refresh()`（最新を必ず取り直す）。
-  - `resolveWebviewView` は毎回 `pageReady` / `pendingTree` を**捨てる**
-    （新しいページは古いページの未描画分を引き継がない）。
+     ほぼ確実に捨てられる。捨てられた後は誰も再要求しない。
+  3. **`resolveWebviewView` が `await` を挟んでいた（この回で踏んだ罠）**。
+     「先にサーバへ問い合わせ、返った tree を埋め込んでから `html` を代入」
+     という形にしたら、**応答が返るまでページが存在しない**。サーバが
+     答えない / 遅いと、ペインは**空のまま**でログにも何も出ない。
+- **最終形（3 つを同時に満たす）**:
+  - `resolveWebviewView` は **`async` にしない**。`await` を 1 つも挟まず
+    **同期で `html` を代入**する（VS Code が期待する形）。中身は
+    `buildWaitingTree()`（「Collecting messages...」）。
+  - `onDidReceiveMessage` は **`html` より前**に付ける。
+  - 応答は `requestFirstPaint()`（await するが**ページの後**）が取り、
+    `post(tree, tones)` に渡す。`post` は `pageReady` でない /
+    `postMessage` が `false` を返した tree を **`pendingTree` に保持**し、
+    `ready` で送り直す。
+  - `post` は `postMessage` の**戻り値（Promise<boolean>）も見る**。
+    「ページが入れ替わった」場合をフラグだけでは拾えないため。
+  - サーバが tree を返さない / 例外なら **理由を書いたツリー**を出す
+    （`buildErrorTree`）。空のペインは原因を隠す。
 - **`git:` document を active として無視する**。ログに
   `didOpen: git:/d%3A/.../pt_mid.sv.git?{...}` が出ていた。diff ビュー等の
   **file でない document** が active になると、`active` スコープの照合
   （`file.Id` との**完全一致**）が必ず外れる。`setActiveUri` は
   **`file:` scheme 以外を無視**し、最後の実ファイルを保つ。
-- **ログを足した**: `messages: refresh scope=... uri=... pageReady=...` と
-  `messages: open returned tree=... panelId=...`。「空のペイン」が
-  **要求していない**のか**応答が捨てられた**のかをログだけで切り分けられる。
+- **ログを足した**: `messages: resolveWebviewView called` / `page assigned` /
+  `open scope=... uri=...` / `open returned tree=... panelId=...` /
+  `page ready` / `refresh skipped (view=... client=...)`。
+  「空のペイン」が **view が作られていない** / **要求していない** /
+  **応答が捨てられた** のどれなのかをログだけで切り分けられる。
 - テスト: `TextMateGrammarTests
-  .TheMessagesPane_ListensBeforeLoadingAndBuffersAnUndeliveredTree`
-  （listener が `html` より前 / `pendingTree` / `pageReady` / `post(` を固定。
-  **旧コードでは落ちることを確認済み**）。
-- **教訓**: webview は「送った」と「届いた」が違う。**購読を先に付け、
-  届かなかったものは保持して再送する**。`postMessage` の戻り値を無視すると、
-  失敗がログにも出ないまま機能だけが消える。
+  .TheMessagesPane_AssignsAPageThenDeliversTheTreeSafely`
+  - `resolveWebviewView` が **`async` でない**こと（= await を挟まない）
+  - `html` 代入の**前**に `await` が無いこと
+  - listener が `html` より**前**
+  - `pendingTree` / `pageReady` / `post(` / `pendingTree = { tree, tones }`
+  **旧コード（async + 埋め込み）では落ちることを確認済み**。
+- **教訓**:
+  - webview は「送った」と「届いた」が違う。**購読を先に付け、届かなかった
+    ものは保持して再送する**。`postMessage` の戻り値を無視すると、失敗が
+    ログにも出ないまま機能だけが消える。
+  - **`resolveWebviewView` で `await` してはいけない**。ページが無い間は
+    「待機中」すら表示できない。**必ず同期でページを出し、データは後から**。
 
 ### Messages の ready (確定)
 
