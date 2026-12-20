@@ -1,6 +1,6 @@
 # 現在の状態
 
-- 最終更新: **2 件完了**（逐次実装 → 最後に全体検証）。
+- 最終更新: **3 件完了**（逐次実装 → 最後に全体検証）。
   1. **instance ごとの invalid は直った**（前回の `inactive` palette +
      `TreeItem.id` + `ResetParserOutput` で確定。ユーザー確認済み）。
   2. **Messages が wait のまま — 真因は `uiRenderer.js` の構文エラー**。
@@ -18,6 +18,11 @@
   起動中 wrapper のロックを回避）。詳細は下の
   「uiRenderer のテンプレートリテラルにバッククォートを書かない (確定)」と
   「Messages は同期でページを出し、届かない tree を保持する (確定)」。
+  3. **parse log を key 表示にした**。`<mode> <key> <n> ms` だけにし、
+     error / warning 件数を削除。**edit / node クリック / simsetup** の
+     3 経路すべてで出るようにした（instance parse は
+     `ParseEngine.ParseInstanceAsync` の 1 箇所で拾うので全経路をカバー）。
+  テスト **681 件合格**。詳細は下の「parse log は key で出す (確定)」。
 - 直前: **4 件完了**。
   1. **invalid 領域に色が乗っていた**。真因は **TextMate ではなく
      `configurationDefaults` の palette に `inactive` ルールが無かった**こと
@@ -723,6 +728,51 @@
 - **教訓**: 「色が付かない」を TextMate のせいにする前に、
   **semantic token の色表に載っているか**を見る。token が届いていても
   色が無ければテーマの色になる。
+
+### parse log は key で出す (確定)
+
+- **要件**: parse log の 1 行を **投入日時・key・所要時間**だけにし、
+  **edit parse / node クリック時 parse / simsetup 時 parse** でも出す。
+- **表示形式**: `<mode> <key> <n> ms`（例 `edit pt_mid.sv:modA 12 ms`）。
+  日時は**ホストが付ける**（`Global.AppendLog` が書いた時刻を
+  `LogEntry.TimeMilliseconds` に持ち、client の `formatTime` が
+  `HH:mm:ss.mmm` にする）。サーバは**メッセージ本文に時刻を入れない**
+  （入れると二重になり、flush が遅れた時に嘘になる）。
+- **error / warning 件数を削除した理由**: それは Messages ペインと診断が
+  既に出している。このログが答えるのは「**何を parse して、どれだけ
+  かかったか**」で、件数は timing を読みにくくするだけだった。
+- **ファイル名ではなく key**。1 ファイルが複数 module を宣言でき、しかも
+  **instance クリックは「その module として」parse する**ので、ファイル名
+  だけでは 3 回の parse が同じ行に見える。key は
+  `ParsedDocument.KeyGenerator` = **parse キャッシュの同一性そのもの**
+  （`project/path[:module[:PARAM=value,...]]`）なので、ログの行と parse
+  結果を推測なしで対応づけられる。
+- **`mode` は残した**。index parse と full parse は**同じ key** なので、
+  mode が無いと「ヘッダだけ読んだ」を「全部 parse した」と誤読する。
+  `index` / `load` / `edit` / `hierarchy` / `block` / `parse`。
+- **3 経路の拾い方（重要）**:
+  - **file の parse**（edit / load / index / hierarchy）は
+    `BuildSymbols` → `LogParseResult` が 1 箇所で出す。`Rebuild`
+    （didChange）も `EnsureBuilt` 経由でここを通る。
+  - **instance の parse**（node クリック / expand / 背景 walk /
+    **simsetup の walk**）は **`ParseEngine.ParseInstanceAsync`** が 1 箇所で
+    出す。呼び出し元が 4 つあるので、**呼び出し側ではなく engine に置いた**
+    （simsetup だけ出ない、という抜けを作らないため）。
+- テスト: `ParseLogLineTests`（6 件、`MenuCatalogCollection`）
+  - 行が `<mode> <key> <n> ms` で、**`error(s)` / `warning(s)` を含まない**
+  - instance の行が **`:modB`** を含む（1 ファイル 1 行に潰れない）
+  - 別 module の 2 instance が**別の行**になる
+  - **edit** で出る / **simsetup の walk** で modA/modB/modC が出る /
+    **index pass** が `index` で出る
+- **`Global` はプロセス全体の静的状態**なので、このクラスは
+  `MenuCatalogCollection` に入れる（`GlobalLogTests` と同じ）。
+  入れないと**単独では通るのに全体では落ちる**（他のテストの
+  `Global.Reset()` が書き込みと読み出しの間に入る）。実際に踏んだ。
+- **テストで踏んだ罠 2 つ**:
+  - index pass は **`initialize` のワークスペーススキャン**で走るので、
+    ファイルは `CreateHandler()` **より前**に作り、その後に `Reset` しない。
+  - `rtl/hierarchyMenuInvoke` の**メニュー id は `id`**（`menuId` ではない）、
+    値は `simulationSetup`（`MenuId.SimulationSetup`）。
 
 ### uiRenderer のテンプレートリテラルにバッククォートを書かない (確定)
 
