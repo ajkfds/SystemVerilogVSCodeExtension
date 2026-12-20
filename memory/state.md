@@ -3,19 +3,20 @@
 - 最終更新: **2 件完了**（逐次実装 → 最後に全体検証）。
   1. **instance ごとの invalid は直った**（前回の `inactive` palette +
      `TreeItem.id` + `ResetParserOutput` で確定。ユーザー確認済み）。
-  2. **Messages が wait のまま**。**原因は 3 つで、すべて順序**:
-     (a) `webview.html` を `onDidReceiveMessage` **より先**に設定していたので、
-     ページが `ready` を投げた時点に受信者が居らず**捨てられた**。
-     (b) `webview.postMessage` は**キューしない**ので、ページの script が
-     動く前の応答は `false` で**捨てられる**。
-     (c) **`resolveWebviewView` が `await` を挟んでいた**ため、サーバの応答が
-     返るまで**ページが存在しなかった**（応答が返らなければ永久に空）。
-     最終形: **ページは同期で必ず代入**（中身は「Collecting messages...」の
-     待機ツリー）→ 応答は `post()` が「届くまで保持」して `ready` で送る。
-     **実機ログに `messages: resolveWebviewView called` / `page assigned` /
-     `open returned tree=...` を出す**。
-  テスト **673 件合格**、`dotnet build` 0 エラー（`-p:BaseOutputPath` で
+  2. **Messages が wait のまま — 真因は `uiRenderer.js` の構文エラー**。
+     **`buildRendererScript` のテンプレートリテラル内のコメントに
+     エスケープされていないバッククォート**があり、リテラルが途中で閉じて
+     ファイル全体が壊れていた（`SyntaxError: Unexpected identifier
+     'multiLine'`）。**`messageView.js` と `uiView.js` が両方
+     `require('./uiRenderer')` するので 2 つともロード失敗**し、拡張は
+     「Message view disabled」「auto-connect command NOT registered」と
+     ログに出して**そのまま動き続けて**いた。ペイン側を何度直しても
+     描画されなかったのはこれが理由。**`01fe63e` から壊れていた**。
+     あわせて順序も修正: ページは**同期で代入**（「Collecting messages...」）→
+     応答は `post()` が**届くまで保持**して `ready` で送る。
+  テスト **675 件合格**、`dotnet build` 0 エラー（`-p:BaseOutputPath` で
   起動中 wrapper のロックを回避）。詳細は下の
+  「uiRenderer のテンプレートリテラルにバッククォートを書かない (確定)」と
   「Messages は同期でページを出し、届かない tree を保持する (確定)」。
 - 直前: **4 件完了**。
   1. **invalid 領域に色が乗っていた**。真因は **TextMate ではなく
@@ -722,6 +723,52 @@
 - **教訓**: 「色が付かない」を TextMate のせいにする前に、
   **semantic token の色表に載っているか**を見る。token が届いていても
   色が無ければテーマの色になる。
+
+### uiRenderer のテンプレートリテラルにバッククォートを書かない (確定)
+
+- **症状**: Messages ペインが wait のまま。**何を直しても変わらない**。
+  起動ログに 2 行:
+  ```
+  require(./messageView): uiRenderer.js:120
+    // `multiLine` is the only difference between the two shapes; ...
+  SyntaxError: Unexpected identifier 'multiLine'
+  Message view disabled: Unexpected identifier 'multiLine'
+  ...
+  auto-connect command NOT registered (uiView.js failed to load)
+  ```
+- **原因**: `uiRenderer.js` の `buildRendererScript` は**レンダラの
+  ソースをテンプレートリテラルで組み立てる**。そのリテラル**内側の
+  コメント**に、識別子を囲む**裸のバッククォート**が 6 個あった。
+  偶数個なので「対応は取れている」が、**リテラルが 120 行目で閉じて
+  別の文字列が始まる**ため、ファイル全体が別物として解釈される。
+- **影響が大きい理由**: `messageView.js` と `uiView.js` が**両方**
+  `require('./uiRenderer')` している。よって
+  **Messages ペインと auto-connect / 全フォームが同時に死ぬ**。
+  しかも拡張は `try/catch` で握って**起動を続ける**ので、
+  ログを読まない限り「機能が無い」ようにしか見えない。
+- **`01fe63e` (Render text fields and open forms that have no document) から
+  壊れていた**。以後の「Messages が空」の調査は、**この壊れた土台の上で
+  ペインの順序を直していた**ことになる（だから何も変わらなかった）。
+- **修正**: リテラル内のコメントからバッククォートを外す（識別子は
+  そのまま書く）。`//` コメントでも**リテラル内なら区切り文字**になる。
+- **検出**: `WebviewScriptTests.TheGeneratedRendererScript_ContainsNoBacktick`
+  - **生成されるソース**（`return \`` 〜 最初の `` \n`; ``）を取り出し、
+    **バッククォートを含まない**ことを固定。生成物は素の JS なので、
+    バッククォートは 1 個でも構文エラー。
+  - **バッククォートの「数」を数える検査では検出できない**（元は 6 個＝偶数）。
+    実際に最初に書いた対応検査は**素通りした**。
+  - `TheGeneratedRendererScript_HasBalancedBrackets` も追加（**生成物**に
+    対して括弧検査。ファイル全体に対する既存検査はリテラルに吸われて
+    何も見えていなかった）。
+  - **バグを戻すと落ちることを確認済み**（`// \`multiLine\`` を戻すと
+    `TheGeneratedRendererScript_ContainsNoBacktick` が失敗）。
+- **教訓**:
+  - **コードを文字列として組み立てる時、その中に区切り文字を書かない**。
+    コメントも文字列の一部なので、`//` でも区切りになる。
+  - モジュールを `try/catch` で握って起動を続ける設計は**正しい**が、
+    **握った側で必ずログに出す**こと（今回は出ていた。読めば一発だった）。
+  - 「ペインが出ない」を**ペインのコードだけ**で追うと、**require が
+    失敗している**可能性を見落とす。**起動ログの先頭**を見る。
 
 ### Messages は同期でページを出し、届かない tree を保持する (確定)
 

@@ -68,6 +68,96 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// The renderer's own SOURCE TEXT must not contain a backtick, and must
+    /// actually parse as the JS it will be embedded as.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>This is the bug that made the Messages pane impossible to fix.</b>
+    /// <c>uiRenderer.js</c> builds the renderer's source inside a template
+    /// literal. Its comments used bare backticks around identifiers
+    /// (<c>// `multiLine` is the only difference ...</c>). Those did not merely
+    /// "unbalance" anything - there were six of them, an even number - they
+    /// CLOSED the enclosing literal early and reopened it later, so the file
+    /// compiled into something completely different. Node reported:
+    /// </para>
+    /// <code>
+    /// uiRenderer.js:120
+    ///   // `multiLine` is the only difference between the two shapes; ...
+    /// SyntaxError: Unexpected identifier 'multiLine'
+    /// </code>
+    /// <para>
+    /// The consequence was silent and enormous: <c>messageView.js</c> and
+    /// <c>uiView.js</c> both <c>require('./uiRenderer')</c>, so BOTH failed to
+    /// load. The extension logged "Message view disabled" and "auto-connect
+    /// command NOT registered" and carried on - so the Messages pane could not
+    /// paint no matter what the pane's own code did, which is why several
+    /// rounds of fixing the pane's ordering changed nothing.
+    /// </para>
+    /// <para>
+    /// Counting backticks cannot detect this (six is even). What detects it is
+    /// checking the GENERATED source: every backtick in it is a syntax error,
+    /// because the generated source is plain JS, not a template.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void TheGeneratedRendererScript_ContainsNoBacktick()
+    {
+        string text = ReadScript("uiRenderer.js");
+
+        // The generated script is the body of the template literal that
+        // buildRendererScript returns. Isolate it by taking everything between
+        // the `return \`` that starts it and the closing backtick.
+        int start = text.IndexOf("return `", StringComparison.Ordinal);
+        Assert.True(start >= 0, "uiRenderer.js must return a template literal");
+        start += "return `".Length;
+
+        // The literal ends at the FIRST `\n`;` after it. (The file also contains
+        // RENDERER_CSS, another template literal ending the same way, so taking
+        // the LAST one would slice past this literal into that one.)
+        int end = text.IndexOf("\n`;", start, StringComparison.Ordinal);
+        Assert.True(end > start, "the renderer template literal must be closed by `;");
+
+        string generated = text.Substring(start, end - start);
+
+        Assert.DoesNotContain("`", generated);
+    }
+
+    /// <summary>
+    /// The generated renderer source must be syntactically valid JavaScript.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The backtick check above catches the specific regression, but the real
+    /// requirement is "this text is valid JS". <c>node</c> is not available in
+    /// this environment, so the check is structural: balanced brackets in the
+    /// GENERATED text (not the enclosing file), which is where an early literal
+    /// close shows up as a stray brace or paren.
+    /// </para>
+    /// <para>
+    /// This is what the earlier bracket check missed: it ran over the FILE, and
+    /// the file's own template literal swallowed the breakage.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void TheGeneratedRendererScript_HasBalancedBrackets()
+    {
+        string text = ReadScript("uiRenderer.js");
+
+        int start = text.IndexOf("return `", StringComparison.Ordinal) + "return `".Length;
+        int end = text.IndexOf("\n`;", start, StringComparison.Ordinal);
+        string generated = text.Substring(start, end - start);
+
+        (int braces, int parens, int brackets) = CountBrackets(generated);
+
+        Assert.True(braces == 0, "generated renderer: unbalanced braces (" + braces + ")");
+        Assert.True(parens == 0, "generated renderer: unbalanced parentheses (" + parens + ")");
+        Assert.True(brackets == 0, "generated renderer: unbalanced square brackets (" + brackets + ")");
+    }
+
+
+
+    /// <summary>
     /// The removed module must not be referenced anywhere: a stale
     /// <c>require('./autoConnectView')</c> would throw during activation.
     /// </summary>
