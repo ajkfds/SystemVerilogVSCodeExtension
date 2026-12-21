@@ -14,6 +14,9 @@
 		},
 		{
 			"path": "../../../Repository/scr1"
+		},
+		{
+			"path": "../../../Repository/e200_opensource"
 		}
 	],
 	"settings": {}

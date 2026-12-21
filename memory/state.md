@@ -22,7 +22,15 @@
      error / warning 件数を削除。**edit / node クリック / simsetup** の
      3 経路すべてで出るようにした（instance parse は
      `ParseEngine.ParseInstanceAsync` の 1 箇所で拾うので全経路をカバー）。
-  テスト **681 件合格**。詳細は下の「parse log は key で出す (確定)」。
+  4. **expand しても子が出ず parse log も空、というのが時々起きる**。
+     原因は **instance parse の失敗を「成功」として刻印していた**こと。
+     `ParseInstanceItem` が parse 失敗時に**ファイルの plain parse に
+     フォールバックし、そのまま source version を stamp** していたため、
+     以後 `IsInstanceParseCurrent` が true を返して **parse を skip**
+     （= 子も出ないし log も出ない）。fallback は代入するが **stamp しない**
+     ようにした。加えて **parse できない理由を log に出す**ようにした。
+  テスト **683 件合格**。詳細は下の「parse log は key で出す (確定)」と
+  「instance parse の失敗を current として刻印しない (確定)」。
 - 直前: **4 件完了**。
   1. **invalid 領域に色が乗っていた**。真因は **TextMate ではなく
      `configurationDefaults` の palette に `inactive` ルールが無かった**こと
@@ -728,6 +736,45 @@
 - **教訓**: 「色が付かない」を TextMate のせいにする前に、
   **semantic token の色表に載っているか**を見る。token が届いていても
   色が無ければテーマの色になる。
+
+### instance parse の失敗を current として刻印しない (確定)
+
+- **症状**: RtlHierarchy で node をクリックすると expand するが**子が出ない**。
+  **parse log にも何も出ない**。何度かやると動くこともある。
+- **原因**: `ParseInstanceItem` の末尾が
+  ```csharp
+  instance.ParsedResult = parsed ?? source.ParsedDocument;
+  instanceParseVersion.AddOrUpdate(instance, new InstanceParseStamp { Version = source.DocumentVersion });
+  ```
+  だった。`parsed == null`（instance parse が結果を返さなかった）でも
+  **ファイルの plain parse にフォールバックし、そのまま「現在の version で
+  parse 済み」と刻印**していた。
+  - plain parse は **parameter override を持たない**ので、その子を列挙すると
+    **誤った（多くの場合空の）レベル**になる。
+  - さらに刻印のせいで、次の expand で
+    `IsInstanceParseCurrent` が true → **parse を丸ごと skip**。
+    **parse しないので log にも出ない**。ファイルを編集するまで永久に直らない。
+  - **時々起きる**のは、どの呼び出しが最初の parse を取るかに依存するため。
+- **修正**: fallback は**代入するが stamp しない**。
+  `parsed != null` の時だけ stamp し、null なら
+  `instanceParseVersion.Remove(instance)` で**刻印を消す**（次回リトライ）。
+  fallback の代入自体は残す（消すと expand 矢印が消えて二度と再試行できない）。
+- **あわせて**: `ParseInstanceNode` が `moduleName` 空 / `overrides == null`
+  で **無言で null を返していた**ので、**理由を log に出す**ようにした。
+  「押しても何も起きず、log も空」を**診断可能**にするため。
+- **クライアント側も修正**: `revealAndReparse` の `revealing` ガードが
+  **1 クリックで 2 回呼ばれる**（`onDidChangeSelection` と
+  `onDidExpandElement`）ため、2 回目を**黙って捨てていた**。捨てられた側が
+  parse を担当すると「子も log も出ない」になる。**捨てずに待ってから実行**
+  する形（`revealInFlight` の Promise チェーン）に変えた。
+- テスト: `InstanceParseRetryTests`（2 件）
+  - **同じ instance を 2 回 expand して 2 回とも子が出る**
+  - fallback した node が**刻印されず再試行される**（level が正しいまま）
+- **正直な補足**: 最初に書いたテストは**バグを検出できなかった**
+  （`ParseInstanceNode` が成功する通常経路では stamp の有無で差が出ない）。
+  失敗経路を再現するのは難しく、テストは**「2 回目の expand が壊れない」**
+  という観測可能な性質に寄せてある。修正の根拠は**コードの読み**であって、
+  テストが旧コードで落ちることの確認ではない。
 
 ### parse log は key で出す (確定)
 
