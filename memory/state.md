@@ -401,6 +401,16 @@
   Lexer と Parser を新設した (補完はまだ入れていない)。
   設計と現状は **`memory/skill_support.md`**。
 
+## 仕様検討中 (実装前)
+
+- **language server ホスト向け 4 要求の仕様検討を書いた**（**未実装**）。
+  `memory/lsp_host_extension_design.md`。
+  1. パラメータ別依存の収集（`SimulationSetup` の walk キーに override が無い）
+  2. simsetup 前の再解析の改善・公開（解析 API + `ReparseUnresolved` の収束化）
+  3. プロジェクト設定の拡張口（`ConfigureProjectSettings` + `":"` 直書き修正）
+  4. 起動時のタイムアウト対策（準備の状態機械 + `initialize` の非同期化）
+  実装順序は 1 → 2 → 3 → 4。**5.4 の 4 点は実装前に確認が要る**。
+
 ## このリポジトリの現在地
 
 - **RtlEditor2 から VS Code 拡張部だけを切り離したリポジトリ**。デスクトップ (Avalonia) エディタは含まない。
