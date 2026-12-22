@@ -55,3 +55,25 @@
 - 禁止: ホスト側にツリー / parse 結果 / buffer の新しい保持場所を追加する・エディタ専用 API を新設する・
   データ層から `Dispatcher` を参照する。
 
+#### 5. ドキュメントの置き場所（確定）
+
+- **Wrapper 側からの機能追加機構は `SystemVerilogLanguageServerWrapper/README.md` に書く。**
+  対象は wrapper が「足す」側のすべて:
+  - `wrapper.settings.yaml` の各セクション（`menu` / `tools` / `snippets` /
+    `projectSettings` / `server`）
+  - `IMenuContribution`（メニュー行・ツール行・スニペット）
+  - `LspServerOptions.FormFactory`（フォーム）
+  - `LspServerOptions.HierarchyAnalysis`（階層解析の共有）
+  - `LspServerOptions.ConfigureProjectSettings`（プロジェクト設定への追加）
+  - 上記を **どう使うか** の方針（データを持たない / サーバに聞く /
+    fallback であって override ではない / 空の設定は何も変えない）
+- **理由**: 読み手が違う。`memory/` は**このリポジトリの作業者**（実装の経緯と
+  判断の記録）向け、README は**wrapper を設定・拡張する人**向け。
+  機構の使い方を `memory/` にだけ書くと、設定する人が読めない。
+- **`memory/` 側には設計判断と経緯だけを書く**（なぜその形にしたか、
+  何が代替案で何が起きたか）。使い方の手順・YAML の例・コード例は README。
+  両方に書く場合は、**README が正**で `memory/` は要約 + 参照にする。
+- サーバ側の LSP 契約（`rtl/*`、標準メソッドの対応）は
+  `SystemVerilogLanguageServer/README.md`。コアのデータ契約は
+  `SystemVerilogCore/README.md`。**wrapper 固有の話はここに混ぜない。**
+

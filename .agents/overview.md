@@ -205,9 +205,14 @@ dotnet test SystemVerilogLanguageServer.Tests/SystemVerilogLanguageServer.Tests.
 | `memory/wrapper_architecture.md` | wrapper の存在理由と境界 |
 | `memory/vscode_extension_debugging.md` | 拡張のデバッグ（ログ出力先・exit code 134・切り分け） |
 | `RtlEditorVscodeExtension/README.md` | 拡張の利用者 / 開発者向けドキュメント |
-| `SystemVerilogLanguageServer/README.md` | サーバ |
-| `SystemVerilogLanguageServerWrapper/README.md` | wrapper と設定ファイル |
+| `SystemVerilogLanguageServer/README.md` | サーバ (LSP 契約) |
+| `SystemVerilogLanguageServerWrapper/README.md` | **wrapper からの機能追加機構**(設定ファイル・メニュー行・スニペット・フォーム・解析 API・プロジェクト設定フック)と、Core / Server の使い方の方針 |
 | `SystemVerilogCore/README.md` | データ層の契約 |
+
+> **Wrapper 側からの機能追加機構は `SystemVerilogLanguageServerWrapper/README.md` に書く**（`.agents/rules.md` §5）。
+> `memory/` はこのリポジトリの作業者向け（設計判断と経緯）、README は wrapper を
+> 設定・拡張する人向け。使い方の手順・YAML の例・コード例は README に置き、
+> `memory/` は要約 + 参照にとどめる。
 
 ## License
 

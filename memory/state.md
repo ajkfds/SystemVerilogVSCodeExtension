@@ -437,6 +437,18 @@
 `initialize` 直後に要求するテストは `WorkspacePreparationTestWait.WaitForPrepared`
 で待つ。11 個のヘルパに追加した。**待たないと 17 件落ちる**。
 
+## ドキュメントの置き場所 (確定)
+
+- **Wrapper 側からの機能追加機構は `SystemVerilogLanguageServerWrapper/README.md`
+  に書く**（`.agents/rules.md` §5 / `.agents/overview.md` のドキュメント表）。
+  対象: `wrapper.settings.yaml` の各セクション、`IMenuContribution`、
+  `FormFactory`、`HierarchyAnalysis`、`ConfigureProjectSettings`、および
+  「Core / Server をどう使うか」の方針。
+- 理由: 読み手が違う。`memory/` は**このリポジトリの作業者**（設計判断と経緯）、
+  README は**wrapper を設定・拡張する人**。使い方を `memory/` にだけ書くと
+  設定する人が読めない。
+- 両方に書く場合は **README が正**、`memory/` は要約 + 参照。
+
 ## このリポジトリの現在地
 
 - **RtlEditor2 から VS Code 拡張部だけを切り離したリポジトリ**。デスクトップ (Avalonia) エディタは含まない。
