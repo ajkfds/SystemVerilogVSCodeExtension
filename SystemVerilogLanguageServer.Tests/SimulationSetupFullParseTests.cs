@@ -53,6 +53,8 @@ public class SimulationSetupFullParseTests : IDisposable
         });
         using JsonDocument doc = JsonDocument.Parse(initialize);
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The preparation runs in the background (see WorkspacePreparationTestWait).
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 
@@ -134,6 +136,9 @@ public class SimulationSetupFullParseTests : IDisposable
         {
             handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
         }
+        // The scan runs in the background now, so the files are not registered
+        // yet when initialize returns.
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
 
         // Before: the instance tree has not been walked.
         InMemoryFile top = FindFile(core, topPath);

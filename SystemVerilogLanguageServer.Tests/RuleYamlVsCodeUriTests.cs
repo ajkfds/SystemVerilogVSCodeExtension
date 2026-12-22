@@ -86,6 +86,8 @@ public class RuleYamlVsCodeUriTests : IDisposable
         {
             handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
         }
+        // The scan is in the background now; see the note in the legacy test.
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
 
         List<string> pushed = new();
         handler.NotificationSender = m => pushed.Add(JsonSerializer.Serialize(m));
@@ -154,6 +156,15 @@ public class RuleYamlVsCodeUriTests : IDisposable
         {
             handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
         }
+
+        // <b>The scan runs in the background now.</b> Opening the document while
+        // the scan is still walking the same folder would race it (the scan would
+        // register the file from disk and then the open buffer would replace it,
+        // or the reverse), so the test waits for the workspace to settle. The
+        // product tolerates that race - see ScanWorkspaceFiles, which re-checks
+        // `_openUris` right before reading - but a test must not depend on which
+        // side wins it.
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
 
         List<string> pushed = new();
         handler.NotificationSender = m => pushed.Add(JsonSerializer.Serialize(m));

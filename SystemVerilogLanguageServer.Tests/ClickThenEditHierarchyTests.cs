@@ -70,6 +70,8 @@ public class ClickThenEditHierarchyTests : IDisposable
         });
         using JsonDocument doc = JsonDocument.Parse(init);
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The scan runs in the background now (see WorkspacePreparationTestWait).
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 

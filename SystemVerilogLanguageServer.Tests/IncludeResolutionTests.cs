@@ -49,6 +49,8 @@ public class IncludeResolutionTests : IDisposable
         });
         using JsonDocument doc = JsonDocument.Parse(initialize);
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The scan runs in the background now (see WorkspacePreparationTestWait).
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 

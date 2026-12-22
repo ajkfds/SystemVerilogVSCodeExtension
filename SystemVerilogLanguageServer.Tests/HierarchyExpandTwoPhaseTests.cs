@@ -63,6 +63,10 @@ public class HierarchyExpandTwoPhaseTests : IDisposable
         });
         using JsonDocument doc = JsonDocument.Parse(initialize);
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The scan / index run in the background now. This suite is about the
+        // EXPAND being two-phase, so the workspace has to be prepared first or
+        // the first `rtl/hierarchy` would see no files at all.
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 

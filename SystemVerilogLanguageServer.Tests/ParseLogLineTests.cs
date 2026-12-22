@@ -92,6 +92,9 @@ public class ParseLogLineTests : IDisposable
             capabilities = new { },
         }));
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The index pass runs on the background preparation thread now, so the
+        // log lines it writes are not there yet when initialize returns.
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 

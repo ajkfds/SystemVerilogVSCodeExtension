@@ -1,8 +1,9 @@
-# 仕様検討: language server ホスト向け 4 要求 (未実装)
+# 仕様: language server ホスト向け 4 要求
 
 要求元: language server の user ごとの customize を行っている側 (wrapper / 別リポジトリのホスト)。
 
-**本書は仕様検討のみ。コードは 1 行も変更していない。**
+**実装済み。`dotnet build` 0 エラー、テスト 703 件合格。**
+実装の要約は `memory/state.md` の「直前: language server ホスト向け 4 要求を実装した」。
 
 ## 0. 全体の位置づけ
 
@@ -737,21 +738,36 @@ internal bool WaitForWorkspaceReady(TimeSpan timeout, CancellationToken token);
 | **4 で「起動直後のツリーが空」が悪化する** | 準備完了時に必ず push する（4.3(d)-2）。クライアントは既存の `rtl/hierarchyInvalidated` で取り直す |
 | **4 で `initialize` の応答に情報を足したくなる** | 足さない。進捗は `rtl/workspaceState` 通知で流す（4.3(b)） |
 
-### 5.4 決めておくこと（実装前に確認が要る点）
+### 5.4 決めたこと（実装で確定）
 
-1. **2 の API 名**: `HierarchyAnalysis` / `AnalyzeHierarchy` でよいか。
-   既存の語彙は `WalkAllHierarchiesToLeaves`（内部）と
-   `SimulationSetup`（収集）なので、`Analysis` は第 3 の語になる。
-   代替: `EnsureHierarchyParsed`（「待つ」が名前から読める）。
-2. **2 の戻り値に `UnresolvedNames` を載せるか**。
-   載せると「本当に無い」と「解析不足」を区別できるが、
-   `SimulationSetup.UnfoundModules` と情報が重複する。
-   → **載せる**（`SimulationSetup` を作る前の段階で知りたいため）。
-3. **4 の `rtl/workspaceState` 通知を足すか**。
-   足さないと「準備中」がクライアントから見えない（`rtl/log` を読むしかない）。
-   → **足す**。ただしクライアントは**無視しても動く**（必須にしない）。
-4. **3 の `SystemTaskParsers` 上書きを許すか**。
-   → **許す**（3.3）。ただしドキュメントで「標準動作を保つなら足すだけ」と書く。
+1. **API 名は `HierarchyAnalysis`**（`LspServerOptions`）/
+   `AnalyzeHierarchy`（core）。戻り値の型は
+   `SystemVerilogCore.Data.HierarchyAnalysisResult`。
+2. **`UnresolvedNames` を載せた**。`SimulationSetup` を作る前の段階で
+   「本当に無い」と「解析不足」を区別したいため。
+3. **`rtl/workspaceState` を足した**。クライアントは無視しても動く
+   （`Ready` では `rtl/hierarchyInvalidated` も push するので、
+   既存クライアントはそのまま動く）。
+4. **`SystemTaskParsers` の上書きは許す**（`Action` で「足すだけ」を強制しつつ、
+   既存キーを書くことはできる）。ドキュメントに
+   「標準動作を保つなら足すだけ」と明記した。
+
+### 5.5 実装で分かったこと（設計時の想定との差）
+
+- **`InMemoryProject.Settings` は明示的インターフェース実装**。
+  テストから読むときは `((IVerilogProject)project).Settings` にキャストする
+  （具象型で読むと基底クラスの auto-property に束縛され null になる）。
+  これは既存の落とし穴で、3 のテストで踏んだ。
+- **`initialize` の非同期化は 17 件のテストを落とす**。原因は
+  「`initialize` 直後に要求して空を得る」で、プロダクトの不具合ではない。
+  `WorkspacePreparationTestWait.WaitForPrepared` を 11 個のヘルパに入れて解決。
+  **この待ち合わせは `LspHandler.WaitForWorkspaceReady`（internal）を呼ぶ**ので、
+  テストが本番と同じ契約を踏む。
+- **走査と `didOpen` の競合は実在した**。`RuleYamlVsCodeUriTests` が
+  「`didOpen` したのに診断が出ない」で落ち、原因は走査がディスクの内容で
+  バッファを上書きしていたこと。`ScanWorkspaceFiles` が**読む直前に
+  `_openUris` を再確認**する形にし、`didOpen` は**先に `_openUris` に入れる**
+  ようにして解決（テスト側も準備完了を待つようにした）。
 
 ### 5.5 実装しない場合の現状維持コスト
 

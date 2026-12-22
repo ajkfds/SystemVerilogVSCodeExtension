@@ -39,6 +39,8 @@ public class StandardLspFeatureTests : IDisposable
         });
         using JsonDocument doc = JsonDocument.Parse(initialize);
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The preparation runs in the background (see WorkspacePreparationTestWait).
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 

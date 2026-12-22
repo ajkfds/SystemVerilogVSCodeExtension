@@ -97,6 +97,10 @@ public class CrossProjectHierarchyTests : IDisposable
         });
         using JsonDocument doc = JsonDocument.Parse(initialize);
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The scan / index / parse run in the background now, so a test that
+        // asked for the tree right away would be asserting on an unread
+        // workspace. See WorkspacePreparationTestWait.
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 

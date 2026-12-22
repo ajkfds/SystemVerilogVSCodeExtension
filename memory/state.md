@@ -401,15 +401,41 @@
   Lexer と Parser を新設した (補完はまだ入れていない)。
   設計と現状は **`memory/skill_support.md`**。
 
-## 仕様検討中 (実装前)
+## 直前: language server ホスト向け 4 要求を実装した (完了)
 
-- **language server ホスト向け 4 要求の仕様検討を書いた**（**未実装**）。
-  `memory/lsp_host_extension_design.md`。
-  1. パラメータ別依存の収集（`SimulationSetup` の walk キーに override が無い）
-  2. simsetup 前の再解析の改善・公開（解析 API + `ReparseUnresolved` の収束化）
-  3. プロジェクト設定の拡張口（`ConfigureProjectSettings` + `":"` 直書き修正）
-  4. 起動時のタイムアウト対策（準備の状態機械 + `initialize` の非同期化）
-  実装順序は 1 → 2 → 3 → 4。**5.4 の 4 点は実装前に確認が要る**。
+仕様は `memory/lsp_host_extension_design.md`。**`dotnet build` 0 エラー、
+テスト 703 件合格（2 回連続で安定）**。
+
+1. **パラメータ別依存の収集**。`SimulationSetup.SearchHier` の同一性キーが
+   `project:file.Id:block` で **override を見ていなかった**ため、
+   `child #(.W(4)) u_a()` と `child #(.W(8)) u_b()` が同じキーになり、
+   2 つ目の枝が `Clean` で丸ごと skip されていた（**compile list が静かに短くなる**）。
+   キーを `ParsedDocument.KeyGenerator` に揃え、`Clean` / `Path` の**両方**を
+   直した。呼び出し元 5 か所に override を渡す。`MaxSearchDepth` の意味が
+   重くなった（パラメータが毎段変わる再帰を循環と見なさなくなった）ので
+   コメントで明示。
+2. **simsetup 前の再解析の改善・公開**。`LspServerOptions.HierarchyAnalysis`
+   （delegate）を追加し、**ホストは walk を書けない**（必要な型が internal）形で
+   公開。標準 setup 行 / Parse All Items / ホスト行が**同じ 1 本の walk**を通る
+   （`LspHandler.AnalyzeHierarchyFor`）。`ReparseUnresolved` は
+   **収束するまで**回す（`MaxUnresolvedPasses = 4`）。`rtl/workspaceState` 通知も追加。
+3. **プロジェクト設定の拡張口**。`LspServerOptions.ConfigureProjectSettings`
+   （`Action` = 足すだけ）を `InMemorySystemVerilogCore` に置き、
+   `InMemoryProject` の settings 生成時に**publish 前**に呼ぶ。
+   `wrapper.settings.yaml` の `projectSettings:` から
+   annotation 区切り文字と system task 名を宣言できる。
+   **あわせて実バグ修正**: `PortAnnotation` / `CommentAnnotationItem` の
+   `":"` 直書きを設定読みに（設定しても効かない箇所があった）。
+4. **起動時のタイムアウト対策**。`initialize` は**能力だけ返す**。
+   走査 / index / parse は専用スレッド（`StartWorkspacePreparation`）。
+   準備は `WorkspacePreparationState` の状態機械で、要求は**拒否しない**
+   （今あるデータで答え、`Ready` で push）。待つのは解析 API だけで
+   **タイムアウト付き**（20 秒）。`didChange` は待ちを解除する。
+   走査は**ファイルを読む直前に `_openUris` を再確認**（`didOpen` との競合対策）。
+
+**テストの直し方（重要）**: `initialize` が走査を待たなくなったので、
+`initialize` 直後に要求するテストは `WorkspacePreparationTestWait.WaitForPrepared`
+で待つ。11 個のヘルパに追加した。**待たないと 17 件落ちる**。
 
 ## このリポジトリの現在地
 

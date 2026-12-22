@@ -80,6 +80,7 @@
     <Compile Remove="ParserBackedAdapterTests.cs" />
     <Compile Remove="ParserWarningTests.cs" />
     <Compile Remove="SimulationSetupTests.cs" />
+    <Compile Remove="SimulationSetupParameterBranchTests.cs" />
     <Compile Remove="SvTestsParserHarness.cs" />
     <Compile Remove="SvTestsParserTests.cs" />
     <Compile Remove="SyncDomainTests.cs" />
