@@ -1,6 +1,21 @@
 # 現在の状態
 
-- 最終更新: **3 件完了**（逐次実装 → 最後に全体検証）。
+- 最終更新: **Simulation Setup の依存収集を「パラメータ適用後の解析結果」で行う**（1 件完了）。
+  **症状**: 同じ module を parameter 違いで使い、その module 内に parameter で
+  分岐する `generate if` があると、**下方の instance を取り落とす**。
+  **原因**: `SearchHier` は identity（`ParsedDocument.KeyGenerator`）に override を
+  入れて 2 回歩いていたが、**読んでいたのは `file.VerilogParsedResult`（宣言既定値）**
+  だった。identity と読む解析結果が食い違っていた。
+  **修正**: `ResolveParseFor` を追加し、(1) override 無し → file の parse、
+  (2) file 自身が instance の parse（key 一致）、(3) `GetInstancedParsedDocument(key)`、
+  (4) **無ければ `CreateVerilogInstanceDocumentParser` でその場で parse して
+  `RegisterInstanceParsedDocument`**、の順に解決。
+  **あわせて「不完全なリストを成功として返さない」**: `IncompleteReasons` /
+  `Incomplete` を追加し、index parse しか無い / parameter 適用後の parse が得られない /
+  **深さ上限に当たった** のいずれかなら `Create` は **null を返す**（理由は log と
+  `Messages` に残す）。テスト **708 件合格**（2 回連続で安定）、`dotnet build` 0 エラー。
+  詳細は下の「依存収集はパラメータ適用後の解析結果で行う (確定)」。
+- 直前: **3 件完了**（逐次実装 → 最後に全体検証）。
   1. **instance ごとの invalid は直った**（前回の `inactive` palette +
      `TreeItem.id` + `ResetParserOutput` で確定。ユーザー確認済み）。
   2. **Messages が wait のまま — 真因は `uiRenderer.js` の構文エラー**。
@@ -400,6 +415,64 @@
 - 進行中: **Cadence SKILL 対応**。`SystemVerilogCore/Skill/` に
   Lexer と Parser を新設した (補完はまだ入れていない)。
   設計と現状は **`memory/skill_support.md`**。
+
+## 依存収集はパラメータ適用後の解析結果で行う (確定)
+
+- **症状**: 同じ module を **parameter 違いで 2 回 instance** し、その module の
+  中に **parameter で分岐する `generate if`** があると、**下方の instance を
+  取り落とす**（片方の枝のファイルが compile list に無い）。
+- **原因は「identity と読む解析結果の食い違い」**。`SearchHier` の identity は
+  既に `ParsedDocument.KeyGenerator`（project + path + module + **overrides**）で、
+  2 つの override は 2 回歩かれていた。**しかし歩くたびに読んでいたのは
+  `file.VerilogParsedResult`** = **宣言既定値の parse**。よって
+  `child #(.W(4))` も `child #(.W(8))` も **同じ（既定値の）parse** を読み、
+  `W == 4` が選ぶ枝は**一度も読まれなかった**。
+  identity を直した前回の修正（`eefd102`）は「2 回歩く」ことまでは直したが、
+  **「各回で何を読むか」が残っていた**。
+- **修正**: `ResolveParseFor(setup, file, block, overrides)` を追加し、4 段で解決:
+  1. **override 無し** → file の parse（class / package / interface もここ）。
+  2. **file 自身が instance の parse**（`plain.Key == KeyGenerator(...)`）→ それ。
+  3. **instance キャッシュ** `GetInstancedParsedDocument(key)` → それ。
+  4. **無ければその場で parse**（`CreateVerilogInstanceDocumentParser` +
+     `ParseAsync`）し、**`RegisterInstanceParsedDocument(key)` に登録**。
+- **4 が必要な理由**: キャッシュは「階層 walk が先に parse した」時にしか温まらない。
+  contract には parser factory があるので、**コレクタが自分で作れる**。
+  登録するのは、階層 listing と次の収集が**同じ結果を再利用**するため
+  （`ParsedDocument.KeyGenerator` は parse キャッシュの同一性そのもの）。
+  同期で回すのは、呼び出し元が既にブロッキングな menu 行だから
+  （fire-and-forget だと「まだ無い結果」を読む）。
+- **不完全なリストを成功として返さない（要件）**: `IncompleteReasons` /
+  `Incomplete` を追加し、`Create` は **`setup.Incomplete` なら null を返す**。
+  理由を記録するのは 3 つ:
+  - **index parse しか無い**（`ParseMode == LoadParse`）。ヘッダで止まっているので
+    body の instance は 1 つも読まれていない。「依存なし」と答えるのは嘘。
+  - **parameter 適用後の parse が得られない**（factory が null / 例外 / 該当 block 無し）。
+  - **深さ上限（`MaxSearchDepth`）に当たった**（`traversal.Truncated`）。
+    parameter が毎段変わる再帰は循環ガードで止まらないので、ここが唯一の歯止め。
+- **理由は ROOT setup に貯める**（`RootSetup ?? setup`）。参照先 project で見つかった
+  理由でも compile list 全体が信用できないので、`Create` が見る 1 個に集める。
+  ログにも `incomplete: <理由>` を出す（「なぜ答えが無いか」を追えるように）。
+- **override の表示**は `Expression.ConstantValueString()`（キーと同じ表現）。
+  例外は握って `?` にする（ログ行のために投げさせない）。
+- テスト:
+  - `SimulationSetupParameterSelectionTests`（3 件、**ハンドラ経由**）
+    - 2 つの override で **両方の generate 枝**が集まる（既定値は W=8、1 つ目が W=4）
+    - **逆方向**: `#(.W(4))` だけなら **既定値の枝は入らない**
+      （「全枝を集める」実装を弾く。これを入れないと上のテストが通ってしまう）
+    - **index parse だけなら setup を作らない**
+      （`Assert.True(setup == null, ...)` で書く。**`Assert.Null` だと失敗時に
+      xUnit が循環グラフを整形してスタックオーバーフローし、テストホストごと落ちる**）
+  - `SimulationSetupWalkIdentityTests` に 2 件追加（プラグイン不要のソース検査）
+    - `ResolveParseFor(` / `GetInstancedParsedDocument(key)` があり、
+      `file.VerilogParsedResult` の直読みが**無い**こと
+    - `Incomplete` と `if (setup.Incomplete) return null;` があること
+- **修正を戻すと落ちることを確認済み**（`ResolveParseFor` を
+  `file.VerilogParsedResult` に戻すと 3 件とも失敗）。
+- **注意（既存のフレーキー）**: `CrossProjectInstanceParseTests
+  .CrossProjectInstance_KeepsParameterOverridesAfterAnEdit` と
+  `RuleSetTests.RuleFile_AppliesToTheFilesBelowItsDirectory` は
+  **フルスイートの並列実行で落ちる**。**この修正を退避した状態でも再現**するので
+  今回の退行ではない（単独実行では合格）。
 
 ## 直前: language server ホスト向け 4 要求を実装した (完了)
 

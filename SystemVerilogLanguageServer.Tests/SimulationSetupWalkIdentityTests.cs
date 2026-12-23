@@ -124,6 +124,56 @@ namespace SystemVerilogLanguageServer.Tests
         }
 
         /// <summary>
+        /// The walk must read the parse of the INSTANCE it is walking, not the
+        /// declaring file's plain parse.
+        /// </summary>
+        /// <remarks>
+        /// The identity above already distinguished two parameter sets, but the
+        /// parse it then read was the file's - which carries the DECLARED
+        /// defaults. So <c>child #(.W(4))</c> was walked as <c>W = 8</c>, and the
+        /// <c>generate if</c> branch the override selects was never read. The
+        /// two facts have to agree: the same key decides both what is visited and
+        /// which parse is read.
+        /// </remarks>
+        [Fact]
+        public void TheWalk_ReadsTheInstancesOwnParse()
+        {
+            string source = ReadSourceOrSkip(out bool skip);
+            if (skip) return;
+
+            // The overrides are resolved to a parse through the instance cache
+            // (and produced on demand when it is cold).
+            Assert.Contains("ResolveParseFor(", source, StringComparison.Ordinal);
+            Assert.Contains("GetInstancedParsedDocument(key)", source, StringComparison.Ordinal);
+
+            // ...and the plain parse is not read directly in the walk any more.
+            Assert.DoesNotContain(
+                "ParsedDocument? parsedDocument = file.VerilogParsedResult as ParsedDocument;",
+                source,
+                StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A collection that cannot describe the design must not be returned as
+        /// a successful one.
+        /// </summary>
+        /// <remarks>
+        /// The reasons are collected while walking (missing parameter-applied
+        /// parse, index-only parse, depth cap) and checked before the setup is
+        /// handed back, because a backend that receives a short file list cannot
+        /// tell it is short.
+        /// </remarks>
+        [Fact]
+        public void AnIncompleteCollection_IsNotReturnedAsSuccess()
+        {
+            string source = ReadSourceOrSkip(out bool skip);
+            if (skip) return;
+
+            Assert.Contains("public bool Incomplete =>", source, StringComparison.Ordinal);
+            Assert.Contains("if (setup.Incomplete) return null;", source, StringComparison.Ordinal);
+        }
+
+        /// <summary>
         /// The depth cap is the backstop now that a parameterised recursion is no
         /// longer treated as a cycle, so it must still exist.
         /// </summary>
