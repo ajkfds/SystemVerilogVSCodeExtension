@@ -1,6 +1,30 @@
 # 現在の状態
 
-- 最終更新: **Simulation Setup の依存収集を「パラメータ適用後の解析結果」で行う**（1 件完了）。
+- 最終更新: **language server の 4 件（依存変更の反映 / 未保存バッファ保護 /
+  診断の保持 / 解析不完全の報告）完了**。テスト **717 件合格**、`dotnet build` 0 エラー。
+  1. **依存ファイルの追加・変更・削除が階層に反映されない**。原因は
+     **階層のマーカーとインスタンス解析キャッシュが別機構**だったこと。
+     キャッシュのキー（project + path + module + overrides）は**テキストを含まない**ので
+     依存変更を見られず、`RegisterItemTreeEntry` が**走査のたびに全ファイルの
+     キャッシュを捨てていた**（＝無効化が粗すぎて「正確な無効化」の逆）。
+     → `InstanceParseEntry` に**世代**を持たせ、`GetInstancedParsedDocument` が
+     古い世代を**ミスとして落とす**。キャッシュを捨てるのは変更そのものだけ。
+  2. **初期化中に開いた未保存バッファがディスク内容で上書きされる**。
+     「開いているか確認」と「登録」が**別々のステップ**だった。
+     → `_openUrisLock` で**1 つのクリティカルセクション**にし、
+     走査側（`RegisterUnlessOpen`）と `didOpen`（`WithOpenUriRegistration`）が
+     同じロックを取る。**バッファが必ず勝つ**。
+  3. **再解析中に診断が空になる**。`Rebuild` / `SetText` / instance parse が
+     **診断を先にクリア**していたので、その間「エラーなし」が見えていた。
+     → クリアをやめ、`SetDiagnostics` の**置き換えだけ**がリストを変える。
+  4. **`WasTruncated` が一度も設定されていなかった**。加えて歩行に深さ上限が無く、
+     打ち切りという事象自体が存在しなかった。
+     → `MaxWalkDepth` + `LastWalkTruncated` を追加し、`AnalyzeHierarchy` が
+     `WasTruncated` に載せる。例外は**ログを残して部分結果を報告**（空の成功にしない）。
+  詳細は下の「依存変更はインスタンス解析キャッシュまで届かせる (確定)」
+  「開いているバッファは走査に勝つ (確定)」「診断は置き換えるだけで空にしない (確定)」
+  「解析の不完全さは 3 つの flag で報告する (確定)」。
+- 直前: **Simulation Setup の依存収集を「パラメータ適用後の解析結果」で行う**（1 件完了）。
   **症状**: 同じ module を parameter 違いで使い、その module 内に parameter で
   分岐する `generate if` があると、**下方の instance を取り落とす**。
   **原因**: `SearchHier` は identity（`ParsedDocument.KeyGenerator`）に override を
@@ -415,6 +439,121 @@
 - 進行中: **Cadence SKILL 対応**。`SystemVerilogCore/Skill/` に
   Lexer と Parser を新設した (補完はまだ入れていない)。
   設計と現状は **`memory/skill_support.md`**。
+
+## 依存変更はインスタンス解析キャッシュまで届かせる (確定)
+
+- **症状**: 依存ファイルを追加 / 変更 / 削除しても、RTL Hierarchy と Simulation Setup が
+  **古い階層を返す**（未解決表示が残る、新しい依存が集まらない）。再起動すると直る。
+- **原因は「2 つのキャッシュが別機構だったこと」**。階層の
+  `IsInstanceTreeCurrent` は世代で失効し、`ReparseUnresolved` もあった。
+  だが**インスタンス解析キャッシュ**（`GetInstancedParsedDocument`）は
+  **キーが project + path + module + overrides でテキストを含まない**ため、
+  **依存が変わったことを原理的に見られない**。
+  さらに `RegisterItemTreeEntry` が**走査のたびに全ファイルのキャッシュを捨てて**いた
+  （`RebuildItemTree` が全ファイルに呼ぶ）。これは**無効化が粗すぎる**方向で、
+  無関係な通知でも全部捨てる＝「正確な無効化」の逆。
+- **修正（正確な無効化）**:
+  - `InstanceParseEntry { Document, Generation }` にし、
+    `RegisterInstanceParsedDocument` が**その時点の `TextChangeGeneration`** を刻む。
+  - `GetInstancedParsedDocument` は**世代が古いエントリをミスとして落とす**
+    （読んだときに削除する。残すと読めない行が増えるだけ）。
+  - `RegisterItemTreeEntry` から **`ClearInstanceParsedDocuments()` を削除**。
+    失効は**変更そのもの**（`SetText` / file の増減が世代を進める）が起こす。
+  - `IsInstanceParseCurrent` の刻印にも**世代**を足した（version は宣言側ファイルの
+    テキストしか見ないので、依存変更は拾えない）。
+- **世代は project 単位**（`InMemoryProject.TextChangeGeneration`）。project は
+  名前空間の単位なので、その中だけが「編集で解決結果が変わりうる」範囲。
+  `// @project` 越しは見えないが、それは既知の取りこぼしで安全側に倒れる。
+- **標準 Simulation Setup と Wrapper の解析要求は同じ経路**（`AnalyzeHierarchyFor` →
+  `AnalyzeHierarchy`）なので、キャッシュを直せば両方に効く。**経路を 2 つ作らない**。
+- テスト: `DependencyInvalidationTests`（3 件、ハンドラ経由）
+  - ファイル追加で**キャッシュが失効する**（`didChangeWatchedFiles` 経由）
+  - **変更なしの通知ではキャッシュが残る**（＝全部捨てる実装を弾く。これを入れないと
+    「毎回捨てる」でも上のテストが通ってしまう）
+  - **Simulation Setup の行が後から足した依存を反映する**（再起動なし）
+- **観測は `LiveInstanceParsedDocumentCountForTest`**（生きているエントリ数）。
+  表の行数を数えると**遅延失効を反映しない**ので、古いエントリを「使える」と
+  誤って報告する。**キーをテストで組み直すのも不可**（override の式を完全再現する
+  必要があり、少し違うと誰も登録しないキーを assert することになる）。
+
+## 開いているバッファは走査に勝つ (確定)
+
+- **症状**: サーバの初期化中にファイルを開いて編集すると、**その編集が失われる**
+  （ディスクの古い内容になる）。
+- **原因は「確認」と「登録」が別ステップだったこと**:
+  1. 走査が「この URI は開いていない」と確認する
+  2. `didOpen` が未保存バッファを登録する
+  3. 走査がディスクの内容を読み、**同じファイルを上書き**する
+  バッファは `didClose` でしかディスクから読み直さないので、**ユーザーのテキストが消える**。
+  読み取り直前に再確認する（以前の実装）は**窓を狭めるだけ**で閉じない。
+- **修正**: `_openUrisLock` を追加し、**「開いているか」の判定と登録を 1 つの
+  クリティカルセクション**にする。
+  - 走査側は `RegisterUnlessOpen(uri, register)`（開いていれば何もしない）。
+  - `didOpen` 側は `WithOpenUriRegistration(uri, register)`（URI を足して登録する）。
+  - **ロックが順序を決める**ので、どちらが先でも**バッファが最後の書き手**になる。
+  - **ファイル読み取りはロックの外**（I/O を跨ぐと走査全体が 1 ファイルに直列化される）。
+- `_openUris` の読み書きはすべて `IsOpenUri` / `OpenUrisSnapshot` / `RemoveOpenUri`
+  経由にした（生の `HashSet` を触らない）。
+- テスト: `ReparseAndOpenBufferTests` の
+  `TheWorkspaceScan_DoesNotOverwriteAnOpenBuffer` /
+  `AnEditDuringPreparation_IsStillThereAfterwards`（**準備完了を待たずに**
+  `didOpen` してから待つ。報告された順序そのもの）。
+
+## 診断は置き換えるだけで空にしない (確定)
+
+- **症状**: バックグラウンド再解析中に、**実際はエラーがあるのに「エラーなし」**が
+  一瞬見える（Problems / Messages が空になる）。
+- **原因**: `Rebuild` / `SetText` / instance parse の 3 経路が
+  **新しい解析の前に `_diagnostics.Clear()`** していた。診断は**別スレッドから読まれる**
+  （`publishDiagnostics`、Messages ペイン）ので、その間**空リスト＝きれいなファイル**
+  と区別がつかない。
+- **修正**: **クリアをやめる**。リストを変えるのは `SetDiagnostics` の
+  **置き換えだけ**。新しい解析が来るまで**前回の診断が残る**（1 キーストローク前の
+  テキストについての答えで、無いより正直）。
+- `_parsedDocument` を消さないのと**同じ理由**（「結果なし」を公開しない）。
+- テスト: `ReparseAndOpenBufferTests`
+  `AReparse_KeepsThePreviousDiagnosticsUntilTheNewOnesLand`（`Rebuild` と `didChange`
+  の両方で、診断が 0 にならないこと）。
+
+## 解析の不完全さは 3 つの flag で報告する (確定)
+
+- **症状**: Wrapper に返す `HierarchyAnalysisResult.WasTruncated` が**常に false**。
+  打ち切りが起きても呼び出し元に伝わらない。
+- **原因 2 つ**:
+  1. `WasTruncated` は**宣言だけで一度も代入されていなかった**。
+  2. **そもそも歩行に深さ上限が無かった**（`WalkBelow` は循環ガードだけ）ので、
+     「打ち切られた」という事象が存在しなかった。
+- **修正**:
+  - `MaxWalkDepth = 512` を追加し、`WalkBelow` が深さで止まる。
+  - 止まったら `LastWalkTruncated = true`（**歩行ごとに false に戻す**。
+    前回の打ち切りが今回の完全な解析を汚さないように）。
+  - `AnalyzeHierarchy` が `report.WasTruncated = LastWalkTruncated` に載せ、
+    **Warning ログ**も出す。
+  - **例外は握って部分結果を報告**（`AnalyzeHierarchyFor`）。ログに残し、
+    `WasCancelled` / `WasTruncated` を引き継いだレポートを返す。
+    **空の成功にしない**のが要点。
+  - ログ行に `CANCELLED` / `TRUNCATED at the depth cap` を足し、
+    どちらかなら **Warning** にする。
+- **3 つの flag は別の事実**: `WasCancelled`（止められた）/
+  `WasTruncated`（深さ上限）/ 例外（失敗）。ホストが区別できないと
+  ユーザーに何も言えない。
+- **テストで分かった重要な制約**: **500 段の設計はテストで作れない**。
+  パーサ自身が 1 段ごとに再帰する（`ModuleInstantiation.ParseAsync` →
+  `ParseEngine.ParseInstanceAsync`）ので、**歩行の上限に届く前に parse で
+  スタックオーバーフロー**する（実際にテストホストが落ちた）。
+  よって深さ上限は「**インスタンス解析がキャッシュ済みのときの歩行**」の
+  ための backstop であり、深い設計を作って到達させることはできない。
+- テスト: `HierarchyAnalysisCompletenessTests`（3 件）
+  - 完全な歩行は **truncated でも cancelled でもない**（逆方向。無条件に true に
+    する実装を弾く）
+  - レポートが `LastWalkTruncated` を載せている（ソース検査。上記の理由で
+    振る舞いでは到達できない）
+  - ホスト向け `HierarchyAnalysisResult` に載る（完全な設計で false）
+- **既知のフレーキー（今回の退行ではない）**: フルスイートで
+  `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances` /
+  `CrossProjectInstanceParseTests.CrossProjectInstance_KeepsParameterOverridesAfterAnEdit` /
+  `RuleSetTests.RuleFile_AppliesToTheFilesBelowItsDirectory` が落ちることがある。
+  **変更を退避した状態でも再現**することを確認済み（単独実行では合格）。
 
 ## 依存収集はパラメータ適用後の解析結果で行う (確定)
 
