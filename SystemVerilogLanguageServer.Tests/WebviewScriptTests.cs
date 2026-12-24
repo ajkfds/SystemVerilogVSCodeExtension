@@ -1162,6 +1162,84 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// One click must cost ONE parse per node, however many events it fires.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> Clicking a node in the RTL hierarchy parsed
+    /// the same document over and over and the view never seemed to finish.
+    /// </para>
+    /// <para>
+    /// <b>Why.</b> A single click reaches the re-parse through several paths:
+    /// <c>onDidChangeSelection</c>, <c>onDidExpandElement</c> (an expandable
+    /// node both expands and gets selected) and the item's <c>command</c>. Each
+    /// one used to send its own <c>rtl/reparse</c>. On top of that,
+    /// <c>reparseAndRefresh</c> ends with a redraw, the redraw can move the
+    /// selection, and that arrives back at the same node - a fresh parse each
+    /// time, so the burst only stopped when the events happened to settle.
+    /// </para>
+    /// <para>
+    /// <b>The fix.</b> The gate is PER NODE, never global: a node that is
+    /// already parsing is joined rather than re-requested, and a node that
+    /// already parsed is skipped. Another node's click is still processed
+    /// immediately, which is the property that must not be lost.
+    /// </para>
+    /// <para>
+    /// <b>And it must not become a cache.</b> Collapsing a node forgets it (and
+    /// its subtree), so folding a node shut and opening it again DOES parse
+    /// again; an explicit refresh forgets everything.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void HierarchyReparse_IsCoalescedPerNode_AndReParsesAfterCollapse()
+    {
+        string text = StripComments(ReadScript("hierarchy.js"));
+
+        // Both stores are keyed by the node, not by a single "busy" flag: a
+        // global lock would block a click on ANOTHER node while this one parses.
+        Assert.Contains("_reparseInFlight", text);
+        Assert.Contains("reparsedKeys", text);
+        Assert.Contains("nodeKey(", text);
+
+        // The method takes the NODE, so it has something to coalesce on.
+        int method = text.IndexOf("async reparseAndRefresh(node,", StringComparison.Ordinal);
+        Assert.True(method >= 0, "reparseAndRefresh must take the node");
+        int next = text.IndexOf("invalidateReparse(", method, StringComparison.Ordinal);
+        Assert.True(next > method, "reparseAndRefresh body not found");
+        string body = text.Substring(method, next - method);
+
+        // The two gates: joined while running, skipped when already parsed ...
+        Assert.Contains("_reparseInFlight.get(key)", body);
+        // ... where "already parsed" is qualified by the document VERSION, so an
+        // edit makes the mark stale and the next click parses again.
+        Assert.Contains("reparsedKeys.get(key) === version", body);
+        Assert.Contains("_documentVersion(uri)", body);
+        // ... and the parse request itself happens ONCE, after the gates.
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(
+            body, @"client\.request\('rtl/reparse'").Count);
+
+        // An explicit refresh makes the nodes parseable again.
+        int refresh = text.IndexOf("refresh() {", StringComparison.Ordinal);
+        Assert.True(refresh >= 0);
+        string refreshBody = text.Substring(refresh, 600);
+        Assert.Contains("invalidateReparse()", refreshBody);
+
+        // A collapse forgets the node, so re-expanding parses again. Without
+        // this the coalescing would silently become a cache.
+        int collapse = text.IndexOf("onDidCollapseElement", StringComparison.Ordinal);
+        Assert.True(collapse >= 0);
+        string collapseBody = text.Substring(collapse, 700);
+        Assert.Contains("invalidateReparse(e.element)", collapseBody);
+
+        // A collapse takes the descendants with it: their keys start with the
+        // collapsed node's key, so they are dropped by prefix.
+        int invalidate = text.IndexOf("invalidateReparse(node)", StringComparison.Ordinal);
+        Assert.True(invalidate >= 0);
+        string invalidateBody = text.Substring(invalidate, 900);
+        Assert.Contains("startsWith(", invalidateBody);
+    }
+
+    /// <summary>
     /// A server-driven redraw must invalidate every EXPANDED node, not just the
     /// root.
     /// </summary>

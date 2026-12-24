@@ -1,6 +1,26 @@
 # 現在の状態
 
-- 最終更新: **language server の 4 件（依存変更の反映 / 未保存バッファ保護 /
+- 最終更新: **hierarchy.js の再 parse をノード単位でまとめた**（1 件完了）。
+  **症状**: rtl hierarchy をクリックすると**同じものが何度も parse され、なかなか終わらない**。
+  **原因**: 1 クリックが再 parse 経路に**3 回**届いていた。`onDidChangeSelection` /
+  `onDidExpandElement`（子を持つノードは expand と選択の両方が起きる）/
+  `TreeItem.command`（`openHierarchyNode` / `revealInEditor`）がそれぞれ
+  `rtl/reparse` を送り、さらに `reparseAndRefresh` の末尾の `refreshTree()` が
+  選択を動かして**同じノードに戻ってきていた**（＝自分の出力で自分が再起動）。
+  旧実装は `revealInFlight` の**直列チェーン**で、重複を減らすどころか
+  **他のノードのクリックまで待たせていた**。
+  **修正**: ノード単位の合流にした。`_reparseInFlight`（実行中は**その promise に合流**、
+  二重送信しない）と `reparsedKeys`（**文書 version を値に持つ**「parse 済み」）。
+  合流した側も skip した側も**再描画しない**（再描画が再入の元なので）。
+  **他ノードは待たせない**: ゲートはキー単位。ただし**同一ファイル内だけ**
+  `_reparseChain` で直列化（サーバは「そのインスタンスとして」parse するので、
+  同一ファイルの同時要求は最後に終わった方の結果が残り得る）。
+  **折り畳んで再展開したら再 parse**: collapse で `invalidateReparse`（**部分木ごと**、
+  キーの prefix 一致）。明示 refresh は全消し。編集後は version が変わるので再 parse。
+  `WebviewScriptTests.HierarchyReparse_IsCoalescedPerNode_AndReParsesAfterCollapse`
+  を追加。テスト **718 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「再 parse はノード単位でまとめる (確定)」。
+- 直前: **language server の 4 件（依存変更の反映 / 未保存バッファ保護 /
   診断の保持 / 解析不完全の報告）完了**。テスト **717 件合格**、`dotnet build` 0 エラー。
   1. **依存ファイルの追加・変更・削除が階層に反映されない**。原因は
      **階層のマーカーとインスタンス解析キャッシュが別機構**だったこと。
@@ -1871,6 +1891,52 @@
   - `await revealAndReparse(` の呼び出しが **2 箇所以上**あること
   - その先が `reparseAndRefresh` であること
   - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
+
+### 再 parse はノード単位でまとめる (確定)
+
+- **症状**: rtl hierarchy のノードをクリックすると**同じものが何度も parse され、
+  なかなか終わらない**。
+- **原因は 2 段**。どちらも「1 クリック = 1 parse」を壊していた:
+  1. **1 クリックが再 parse 経路に 3 回届く**。`onDidChangeSelection` /
+     `onDidExpandElement`（子を持つノードは**expand と選択の両方**が起きる）/
+     `TreeItem.command`（`openHierarchyNode` / `revealInEditor`）が
+     それぞれ `rtl/reparse` を送っていた。
+  2. **自分の出力で自分が再起動する**。`reparseAndRefresh` の末尾の
+     `refreshTree()` が選択を動かし、それが同じノードとして戻ってくる。
+     経路 1 を塞いでもこれが残ると**止まらない**。
+- **旧実装の誤り**: `revealInFlight` の**直列チェーン**で対処していた。
+  重複を減らすどころか、**別ノードのクリックまで前のノードの parse を待たせて**いた。
+  「他のノードの操作は引き続き処理する」という要件を満たしていなかった。
+- **修正（ゲートはキー単位、グローバルロックにしない）**:
+  - `_reparseInFlight`（node key → 実行中 promise）: 実行中なら**その promise に合流**。
+    二重送信しない。**合流した側は再描画もしない**（再描画が再入の元なので）。
+  - `reparsedKeys`（node key → **その parse を始めた文書 version**）:
+    同じ version なら**何もせず return**（再描画もしない）。これが再入ループを切る。
+    値が version なのは、**編集したら自動的に古くなる**ようにするため。
+    恒久的な「済み」フラグにすると、編集後のクリックが parse されなくなる。
+  - 失敗時は**マークしない・再描画しない**（失敗した parse を「済み」にすると
+    二度と取り直せない。`instance parse の失敗を current として刻印しない` と同じ罠）。
+- **他ノードは待たせない**: ゲートはキー単位。ただし**同一ファイル内だけ**
+  `_reparseChain`（uri → 直前の run）で直列化する。サーバは
+  「そのインスタンスとして」parse するので、同一ファイルへの同時要求は
+  **最後に終わった方の結果がビューに残り得る**。別ファイル同士は待たない。
+- **折り畳んで再展開したら再 parse**: `onDidCollapseElement` で
+  `invalidateReparse(element)`。**部分木ごと**消す（collapse は子も閉じるので、
+  再展開したら子も parse し直す必要がある）。キーの prefix 一致で消す。
+  明示 refresh（`refresh()`）は全消し。
+- **撤回した案**: 「`refreshTree()` の再描画をやめる」。再描画は
+  「クリック→編集で子が出ない」を直した機構そのものなので戻せない。
+  再入は**再描画ではなく parse の側**で止める、というのが今回の結論。
+- テスト: `WebviewScriptTests.HierarchyReparse_IsCoalescedPerNode_AndReParsesAfterCollapse`
+  - `_reparseInFlight` / `reparsedKeys` があり、キーが `nodeKey()` であること
+  - `reparseAndRefresh` が**ノードを受ける**こと、ゲートが 2 つあること
+  - **`client.request('rtl/reparse'` が本体に 1 回だけ**であること
+  - `refresh()` が `invalidateReparse()` を呼ぶこと
+  - collapse が `invalidateReparse(e.element)` を呼ぶこと
+  - 部分木の削除が `startsWith(` であること
+- テスト **718 件合格**、`dotnet build` 0 エラー。
+  `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances` は
+  **変更を退避した状態でも落ちる**既存フレーキー（単独実行では合格）。
 
 ### Simulation Setup の unresolved は 2 パス目で消す (確定)
 
