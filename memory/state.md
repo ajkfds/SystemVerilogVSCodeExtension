@@ -1,6 +1,31 @@
 # 現在の状態
 
-- 最終更新: **parse するかどうかの判断をサーバへ移した**（クライアントは UI に徹する）。
+- 最終更新: **walk の parse 判断 4 点を要件どおりに揃えた**（実装 + テスト）。
+  1. **`KeyGenerator` による再 parse 抑止は全パスで働く**。以前は
+     `ParseInstanceNode` の cache 照合が `if (!IgnoreReparseRequest && ...)` で、
+     **Parse All Items のときだけ無効化**されていた。内容の同一性
+     （file + module + override）は**どの行が walk を始めても同じ**なので、
+     常に照合する。Parse All Items が信じないのは**スタンプ**（「テキストが
+     変わっていない」）であって内容の同一性ではない。結果、All Items でも
+     **同じ内容は 1 回しか parse しない**（fan-out で実測 1 回）。
+  2. **Parse 済み判定は parse を飛ばすだけで、下方探索は続ける**。
+     以前は `WalkFileToLeaves` に**ファイル単位**の `IsInstanceTreeCurrent`
+     ガードがあり、**return して下方を打ち切っていた**。粒度が誤り（そのファイルの
+     下のノードだけが stale、という状態を見られない）なので撤去。
+     ノード単位の `IsInstanceParseCurrent` だけが残り、`return` しても
+     呼び出し側は子へ進む。All Items では stamp を信じず
+     **cache から引き直して再スタンプ**する（parse はしない）。
+  3. **NodeClick は「置き換えた walk」を cancel する**。以前の既定キーは
+     **root URI** だったので、**別ファイルのノードをクリックしても前の walk が
+     生き残っていた**。ユーザーの選択は 1 つなので、キー無し（クリック）は
+     **走っている walk を全部 cancel** する。キー付き（テスト・全体パス）は
+     従来どおりグループ単位。
+  4. **ReParseAll は止めずに全探索**。`AnalyzeHierarchyFor` は
+     `CancellationToken.None` で同期実行なので、クリックの cancel は届かない
+     （テストで固定）。
+  テスト **727 件合格**（2 回連続）、`dotnet build` 0 エラー。
+  詳細は下の「walk の parse 判断 (確定)」。
+- 直前: **parse するかどうかの判断をサーバへ移した**（クライアントは UI に徹する）。
   **症状**: rtl hierarchy をクリックすると**同じものが何度も parse され、なかなか終わらない**。
   **一度目の修正（クライアント側でノード単位に合流）は要件を満たしたが、
   判断の置き場所が誤っていた**。理由は 3 つ:
@@ -1901,6 +1926,63 @@
   - `await revealAndReparse(` の呼び出しが **2 箇所以上**あること
   - その先が `reparseAndRefresh` であること
   - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
+
+### walk の parse 判断 (確定)
+
+- **4 つの規則**。3 つが「仕事をしない」話なので混同しやすい。区別して扱うこと。
+  1. **内容の同一性は常に優先する**。`ParsedDocument.KeyGenerator`
+     （file + module + parameter override）は**内容**を指すので、
+     同じキー = 同じ parse 結果。**どのパスでも照合する**（All Items 含む）。
+  2. **Parse 済み判定は parse を飛ばすだけで、下方探索は続ける**。
+     「このノードは再 parse しない」と「この下は見ない」は**別の答え**。
+  3. **クリックは置き換えた walk を cancel する**（別ファイルでも）。
+     ユーザーの選択は 1 つしかない。
+  4. **全体 re-parse は途中で止めない**。部分的な設計は「遅い」ではなく
+     「間違った答え」（compile file list）。
+- **① KeyGenerator は全パスで照合**
+  - 以前: `ParseInstanceNode` の cache 照合が
+    `if (!IgnoreReparseRequest && ... GetInstancedParsedDocument(key) ...)`。
+    **All Items のときだけ無効化**されていた。
+  - 誤りの理由: All Items が信じないのは**スタンプ**（「前回 parse から
+    テキストが変わっていない」）であって、**内容の同一性ではない**。
+    同じキーの再 parse は**同じ結果を出すだけ**で、ユーザーが頼んだことではない。
+  - 結果: All Items でも**同じ内容は 1 回しか parse しない**。
+    fan-out（`leaf u_a/u_b/u_c`）で `InstanceParseCount == 1` を固定。
+    `IsInstanceParseFresh`（cache のテキスト比較）があるので、編集前の
+    cache entry は再利用されない。
+- **② skip は parse だけ、探索は続ける**
+  - 以前: `WalkFileToLeaves` 冒頭に**ファイル単位**ガード
+    （`!IsIndexOnly && !ReparseRequested && IsInstanceTreeCurrent`）があり、
+    **`return 0` で下方を打ち切っていた**。
+  - 粒度が誤り: そのファイルは歩いたが**下のノードだけ stale**、という状態を
+    表現できない。「ここに来たことがある」しか言えないガードは、
+    必要な仕事を隠すだけでなく**探索ごと止める**。
+  - 撤去して、判断は**ノード単位**（`ParseInstanceItem` の
+    `IsInstanceParseCurrent`）だけにした。`return` しても呼び出し側は子へ進む。
+  - All Items では stamp を信じず（正しい）、**cache から引き直して再スタンプ**する
+    （`ParseInstanceNode` は cache hit なら lookup だけ）。
+- **③ クリックの cancel 単位は「置き換えた walk 全部」**
+  - 以前: `StartHierarchyWalk` の既定キーが **`root.Uri`** だったので、
+    **別ファイルのノードをクリックしても前の walk が生き残った**。
+  - 修正: キー無し（＝クリック）は `CancelAllHierarchyWalksLocked()` で
+    **走っている walk を全部 cancel**。キー付きはグループ単位（従来どおり）。
+  - 理由: ユーザーの選択は 1 つ。放棄した walk は誰も待っていないのに、
+    新しい walk と **parse semaphore を取り合う** = 「いつまでも終わらない」。
+  - **撤回した案**: 「別ファイルの walk は殺さない」。`:501-513` のコメントは
+    この判断だったが、ユーザー要件（別 Node クリックで cancel）と逆なので撤回。
+    複数 walk を本当に並走させたい呼び出し（テスト・全体パス）はキーで言う。
+- **④ 全体 re-parse は止めない**
+  - `AnalyzeHierarchyFor` → `WalkAllHierarchiesToLeaves` は
+    `CancellationToken.None` で**同期実行**。クリックの cancel は届かない。
+  - `AnalyzeHierarchy` が `OperationCanceledException` を握るのは
+    「呼び出し側がトークンを渡した場合」の保険。
+- テスト:
+  - `HierarchyWalkDecisionTests`（4 件）: skip しても下方に届く / All Items でも
+    cache を使う / fan-out は 1 parse / 全体パスはクリックで止まらない。
+  - `HierarchyWalkKeyTests`: `AClick_CancelsTheWalkItReplaced_EvenInAnotherFile` /
+    `WalksOnDifferentKeys_DoNotCancelEachOther` に置き換え。
+  - `InstanceParseCacheTests` / `ReparseRequestTests`: 「All Items は parse 回数が
+    増える」から「**visit はするが parse 回数は増えない**」に反転。
 
 ### parse するかはサーバが決める (確定)
 

@@ -158,12 +158,24 @@ public class ReparseRequestTests : IDisposable
     }
 
     /// <summary>
-    /// "Parse All Items" re-parses even the items the flags say are current.
+    /// "Parse All Items" re-derives every item even when the flags say they are
+    /// current - without re-parsing content the cache already holds.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The escape hatch. The flags are cleared first, so a pass that honoured
     /// them would do nothing - which is exactly the state the user is stuck in
-    /// when the propagation missed.
+    /// when the propagation missed. So the row must not consult the per-item
+    /// verdict: every node is re-derived from its parse result and re-stamped.
+    /// </para>
+    /// <para>
+    /// <b>Re-deriving is not re-parsing.</b> The content of a node is identified
+    /// by <c>ParsedDocument.KeyGenerator</c>; when that content is already
+    /// parsed, the cache answers and no parse is spent. What the row refuses to
+    /// trust is the STAMP ("the text has not changed since I parsed this"), not
+    /// the identity of the content - two different questions, and only the first
+    /// is about staleness.
+    /// </para>
     /// </remarks>
     [Fact]
     public void ParseAllItems_ReparsesEvenWhenNothingRequestsIt()
@@ -190,11 +202,14 @@ public class ReparseRequestTests : IDisposable
             new List<InMemoryProject> { project }, top, CancellationToken.None);
         Assert.Equal(before, mid.InstanceParseCount);
 
-        // "Parse All Items" parses it again regardless.
+        // "Parse All Items" re-derives every item - it must not be skipped by
+        // the per-item verdict - but the content is unchanged, so the cache
+        // answers and the parse count does not move.
         core.WalkAllHierarchiesToLeaves(
             new List<InMemoryProject> { project }, top,
             CancellationToken.None, parseAllItems: true);
-        Assert.True(mid.InstanceParseCount > before,
-            "Parse All Items must re-parse even when no item requests it");
+        Assert.True(core.LastWalkFileCount > 0,
+            "Parse All Items must visit the design even when no item requests a re-parse");
+        Assert.Equal(before, mid.InstanceParseCount);
     }
 }

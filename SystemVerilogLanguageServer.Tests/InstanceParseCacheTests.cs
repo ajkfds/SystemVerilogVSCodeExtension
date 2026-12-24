@@ -217,21 +217,37 @@ public class InstanceParseCacheTests : IDisposable
             new List<InMemoryProject> { project }, top, CancellationToken.None);
         Assert.Equal(1, leaf.InstanceParseCount);
 
-        // Nothing changed, so the second pass has nothing to do. The parse count
-        // alone would NOT show that - the instance cache makes a repeat parse
-        // cheap - so the walked-file count is what pins the saving.
+        // Nothing changed, so the second pass parses nothing.
+        //
+        // The saving is measured on the PARSE count, not on a "files walked"
+        // count. The walk itself must still happen: the per-item decision (is
+        // this node's result still current?) is the one that skips work, and it
+        // has to be asked for every item - a file-level "I was here before"
+        // marker used to answer it for the whole file, which also stopped the
+        // descent into levels that might still need work.
         core.WalkAllHierarchiesToLeaves(
             new List<InMemoryProject> { project }, top, CancellationToken.None);
         Assert.Equal(1, leaf.InstanceParseCount);
-        Assert.Equal(0, core.LastWalkFileCount);
     }
 
     /// <summary>
-    /// "Parse All Items" walks the design again even though nothing asks for it.
+    /// "Parse All Items" visits every item, and still does not re-parse content
+    /// the parse cache already holds.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The escape hatch. The user reaches for it when the tree looks stale but
-    /// the flags say otherwise, so it must not depend on them.
+    /// the per-item flags say otherwise, so it must not depend on those flags -
+    /// every item is re-derived and re-stamped.
+    /// </para>
+    /// <para>
+    /// <b>What it must NOT do is re-parse the same content twice.</b> The parse
+    /// cache key (<c>ParsedDocument.KeyGenerator</c>: file + module + parameter
+    /// overrides) names CONTENT, so a node whose content was already parsed is
+    /// answered from the cache - a lookup, not a parse. Skipping that check was
+    /// what made this row re-parse once per node, i.e. super-linearly, which is
+    /// exactly the cost the cache exists to prevent.
+    /// </para>
     /// </remarks>
     [Fact]
     public void ParseAllItems_IgnoresTheRequestsAndWalksAgain()
@@ -244,18 +260,21 @@ public class InstanceParseCacheTests : IDisposable
         core.WalkAllHierarchiesToLeaves(
             new List<InMemoryProject> { project }, top, CancellationToken.None);
 
-        // A plain pass would skip everything (see the test above).
+        // A plain pass would skip the item (see the test above).
         int before = leaf.InstanceParseCount;
         core.WalkAllHierarchiesToLeaves(
             new List<InMemoryProject> { project }, top, CancellationToken.None);
         Assert.Equal(before, leaf.InstanceParseCount);
 
-        // "Parse All Items" does not.
+        // "Parse All Items" visits every item again - the walked-file count says
+        // so - but the CONTENT is unchanged, so the cache answers and no parse
+        // is spent on it.
         core.WalkAllHierarchiesToLeaves(
             new List<InMemoryProject> { project }, top,
             CancellationToken.None, parseAllItems: true);
-        Assert.True(leaf.InstanceParseCount > before,
-            "Parse All Items must re-parse even when no item requests it");
+        Assert.True(core.LastWalkFileCount > 0,
+            "Parse All Items must visit the design again even when nothing requests a re-parse");
+        Assert.Equal(before, leaf.InstanceParseCount);
     }
 
     /// <summary>
@@ -310,10 +329,13 @@ public class InstanceParseCacheTests : IDisposable
         int firstWalk = core.LastWalkFileCount;
         Assert.True(firstWalk > 0);
 
-        // A plain pass over an unchanged design walks nothing.
+        // A plain pass over an unchanged design parses nothing (the walk itself
+        // still visits the items - see the note in
+        // ASecondWalk_OverAnUnchangedDesign_ParsesNothing).
+        int parsesAfterFirst = top.InstanceParseCount;
         core.WalkAllHierarchiesToLeaves(
             new List<InMemoryProject> { project }, top, CancellationToken.None);
-        Assert.Equal(0, core.LastWalkFileCount);
+        Assert.Equal(parsesAfterFirst, top.InstanceParseCount);
 
         // Now the module it instantiates appears. Its OWN walk would happen
         // anyway (it is a new file), so the assertion is on `top`: only the

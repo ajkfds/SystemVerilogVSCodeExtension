@@ -84,31 +84,73 @@ public class HierarchyWalkKeyTests : IDisposable
     }
 
     /// <summary>
-    /// A walk of one subtree does not stop a walk of an unrelated one.
+    /// A CLICK (no cancel key) supersedes the walk it replaced, even when the
+    /// new node lives in a different file.
     /// </summary>
     /// <remarks>
-    /// This is the reported failure: with one global cancellation source the
-    /// first walk was killed and its deep half never parsed. Measured before the
-    /// fix: <c>A finished = False</c>; after: <c>True</c>.
+    /// <para>
+    /// <b>A click means "look at this node now".</b> The walk started for the
+    /// node clicked before is work nobody is waiting for any more, and letting
+    /// it run makes the two compete for the parse semaphore - which is what made
+    /// clicking along a tree feel like it never finishes. So the default (no
+    /// key) cancels everything still running.
+    /// </para>
+    /// <para>
+    /// This replaces an earlier rule that keyed the default on the root URI, so
+    /// a click in ANOTHER file left the previous walk running. That was the
+    /// wrong unit: the user has one selection, not one per file.
+    /// </para>
     /// </remarks>
     [Fact]
-    public void AnUnrelatedWalk_DoesNotCancelTheFirst()
+    public void AClick_CancelsTheWalkItReplaced_EvenInAnotherFile()
     {
         var chains = CreateTwoChains();
 
         chains.Core.StartHierarchyWalk(
             new InMemorySystemVerilogCore.HierarchyWalkRoot { Uri = chains.ARoot.Id });
 
-        // Let A get going, then start B - an unrelated subtree.
+        // Let A get going, then click into the unrelated subtree.
         Thread.Sleep(3);
         chains.Core.StartHierarchyWalk(
             new InMemorySystemVerilogCore.HierarchyWalkRoot { Uri = chains.BRoot.Id });
+
+        // The newer click finishes; the one it replaced stopped.
+        bool bDone = WaitUntil(() => !chains.BLast.IsIndexOnly, TimeSpan.FromSeconds(30));
+        Assert.True(bDone, "the newest click's walk must finish");
+        Assert.True(chains.ALast.IsIndexOnly,
+            "the walk the click replaced must be cancelled, not left to finish");
+    }
+
+    /// <summary>
+    /// Walks started under DIFFERENT keys do not cancel each other: that is what
+    /// a caller that genuinely wants several walks running says.
+    /// </summary>
+    /// <remarks>
+    /// The reported failure this pins: with one global cancellation source and
+    /// no way out, a walk of <c>a0 -&gt; ... -&gt; a149</c> was killed part-way
+    /// when an unrelated <c>b0 -&gt; ... -&gt; b149</c> started, and the deep
+    /// half of the first tree never parsed. Measured before the key existed:
+    /// <c>A finished = False</c>; with distinct keys: <c>True</c>.
+    /// </remarks>
+    [Fact]
+    public void WalksOnDifferentKeys_DoNotCancelEachOther()
+    {
+        var chains = CreateTwoChains();
+
+        chains.Core.StartHierarchyWalk(
+            new InMemorySystemVerilogCore.HierarchyWalkRoot { Uri = chains.ARoot.Id },
+            cancelKey: "a");
+
+        Thread.Sleep(3);
+        chains.Core.StartHierarchyWalk(
+            new InMemorySystemVerilogCore.HierarchyWalkRoot { Uri = chains.BRoot.Id },
+            cancelKey: "b");
 
         // Both walks run to completion.
         bool aDone = WaitUntil(() => !chains.ALast.IsIndexOnly, TimeSpan.FromSeconds(30));
         bool bDone = WaitUntil(() => !chains.BLast.IsIndexOnly, TimeSpan.FromSeconds(30));
 
-        Assert.True(aDone, "the first walk was cancelled by an unrelated one");
+        Assert.True(aDone, "a walk under another key must not be cancelled");
         Assert.True(bDone, "the second walk did not finish");
     }
 
