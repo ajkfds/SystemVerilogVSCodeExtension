@@ -1,25 +1,35 @@
 # 現在の状態
 
-- 最終更新: **hierarchy.js の再 parse をノード単位でまとめた**（1 件完了）。
+- 最終更新: **parse するかどうかの判断をサーバへ移した**（クライアントは UI に徹する）。
   **症状**: rtl hierarchy をクリックすると**同じものが何度も parse され、なかなか終わらない**。
-  **原因**: 1 クリックが再 parse 経路に**3 回**届いていた。`onDidChangeSelection` /
-  `onDidExpandElement`（子を持つノードは expand と選択の両方が起きる）/
-  `TreeItem.command`（`openHierarchyNode` / `revealInEditor`）がそれぞれ
-  `rtl/reparse` を送り、さらに `reparseAndRefresh` の末尾の `refreshTree()` が
-  選択を動かして**同じノードに戻ってきていた**（＝自分の出力で自分が再起動）。
-  旧実装は `revealInFlight` の**直列チェーン**で、重複を減らすどころか
-  **他のノードのクリックまで待たせていた**。
-  **修正**: ノード単位の合流にした。`_reparseInFlight`（実行中は**その promise に合流**、
-  二重送信しない）と `reparsedKeys`（**文書 version を値に持つ**「parse 済み」）。
-  合流した側も skip した側も**再描画しない**（再描画が再入の元なので）。
-  **他ノードは待たせない**: ゲートはキー単位。ただし**同一ファイル内だけ**
-  `_reparseChain` で直列化（サーバは「そのインスタンスとして」parse するので、
-  同一ファイルの同時要求は最後に終わった方の結果が残り得る）。
-  **折り畳んで再展開したら再 parse**: collapse で `invalidateReparse`（**部分木ごと**、
-  キーの prefix 一致）。明示 refresh は全消し。編集後は version が変わるので再 parse。
-  `WebviewScriptTests.HierarchyReparse_IsCoalescedPerNode_AndReParsesAfterCollapse`
-  を追加。テスト **718 件合格**、`dotnet build` 0 エラー。
-  詳細は下の「再 parse はノード単位でまとめる (確定)」。
+  **一度目の修正（クライアント側でノード単位に合流）は要件を満たしたが、
+  判断の置き場所が誤っていた**。理由は 3 つ:
+  1. クライアントは**parse cache（`ParsedDocument.KeyGenerator`）を見られない**ので、
+     内容が同じ別ノード（diamond / fan-out）を別物として**両方 parse** する。
+  2. 「parse 済み」の印を**インスタンス先モジュールの version**で付けていたため、
+     **親ファイルの編集で parameter override が変わっても印が古くならない**。
+     再クリックで parse が skip され、**古い override の色/診断が残る**。
+  3. 同じ判断が 2 箇所（クライアントとサーバ）にあり、**片方だけが正しくなり得る**。
+  **修正**: 判断を**サーバに一本化**した。
+  - `InMemoryFile` が「今どの selection を表示しているか」
+    （`"file"` / `"instance|parentUri|a.b"`）を**文書 version と project generation
+    付きで**保持し、`IsSelectionApplied` が「もう一度 parse しても同じ結果か」を答える。
+  - `RebuildAsInstance` / file ノードのクリック経路がそれを参照。**別ノード・編集・
+    依存変更は必ず parse する**。
+  - `rtl/reparse` に **`force`** を追加（ビュータイトルの refresh = ユーザーが
+    「変わっていない」という結論を拒否している）。
+  - 応答に **`parseKey`**（`KeyGenerator` の値）を載せ、診断時に両者を比較できる。
+  - **クライアントから parse 状態を全削除**: `reparsedKeys` / `_reparseInFlight` /
+    `_reparseChain` / `_documentVersion` / `invalidateReparse` を撤去（**-149 行**）。
+    collapse もサーバへ報告しない（「再展開で parse し直すか」はサーバの判断）。
+  - **罠**: 素の file parse のショートカットを `Rebuild()` に置いてはいけない。
+    `Rebuild()` は**フル parse の 2 パス目**でもあり、そこは**変更のないテキストを
+    再 parse して前方参照を解決する**のが役目。中に入れると**前方参照が全部
+    未解決のまま**になる（実測）。置き場所はクリック経路（`HandleReparse`）。
+  `ReparseDecisionTests`（サーバ 4 件）+ `WebviewScriptTests` の反転で固定。
+  テスト **722 件合格**（2 回連続）、`dotnet build` 0 エラー。
+  詳細は下の「parse するかはサーバが決める (確定)」。
+- 直前: **hierarchy.js の再 parse をノード単位でまとめた**（クライアント側。上記で撤回）。
 - 直前: **language server の 4 件（依存変更の反映 / 未保存バッファ保護 /
   診断の保持 / 解析不完全の報告）完了**。テスト **717 件合格**、`dotnet build` 0 エラー。
   1. **依存ファイルの追加・変更・削除が階層に反映されない**。原因は
@@ -1892,7 +1902,56 @@
   - その先が `reparseAndRefresh` であること
   - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
 
-### 再 parse はノード単位でまとめる (確定)
+### parse するかはサーバが決める (確定)
+
+- **原則**: **クライアントは parse の連鎖・parse 済み判定に関わらない**。
+  UI に徹し、**ノードクリック / 強制 reparse 要求時に parse request を送るだけ**。
+  「parse すべきか / どう連鎖させるか / どう止めるか」は**全てサーバが握る**。
+- **なぜクライアントでは正しくならないか**（3 つ、いずれも実害）:
+  1. **parse cache が見えない**。サーバは `ParsedDocument.KeyGenerator`
+     （`project/path:module:PARAM=value,...`）で parse 結果を共有するので、
+     diamond / fan-out は**1 回の parse で足りる**。クライアントには
+     「2 つのノードが同じ内容を指す」ことを知る手段が無い。
+  2. **依存の世代が見えない**。`ResolutionGeneration`（project の
+     `TextChangeGeneration`）は、あるファイルの追加・変更・削除が
+     **別ファイルの解決結果**を変えることを捉える。version だけでは足りない。
+  3. **親の編集が見えない**。印を「インスタンス先モジュールの version」で
+     付けていたので、**親ファイルで parameter override を変えても印が古くならない**。
+     再クリックで parse が skip され、**古い override の色/診断が残った**。
+- **サーバ側の持ち物**:
+  - `_appliedSelection`（selection の同一性）+ `_appliedSelectionVersion` +
+    `_appliedSelectionGeneration`。`IsSelectionApplied(identity)` が
+    「今のテキスト・今の世代で、この selection を既に表示しているか」を答える。
+    **index parse は常に false**（body を読んでいないのでクリックを満たさない）。
+  - selection の同一性は **`rtl/reparse` が運ぶ座標そのもの**:
+    `"file"` または `"instance|parentUri|a.b"`。**module 名/override から
+    逆算しない**（解決することがクリックの目的なので、解決しないと作れない
+    同一性は「省くための判定」に使えない）。
+  - 応答の `parseKey` は `KeyGenerator` の値（表示中の parse の実体）。
+    **クライアントはこれで判断しない**。診断用。
+- **強制 reparse**: `rtl/reparse` の `force`。ビュータイトルの refresh が送る。
+  「変わっていない」という結論をユーザーが拒否している要求なので、
+  サーバは cache も stamp も無視して parse する（`Parse All Items` と同じ理屈）。
+- **罠（実測）**: 素の file parse のショートカットを **`Rebuild()` の中に置いてはいけない**。
+  `Rebuild()` は**フル parse の 2 パス目**でもあり、そこは**変更のないテキストを
+  再 parse して前方参照を解決する**のが役目。中に入れたら
+  `ParallelFullParseTests` の 3 件が落ち、**前方参照が全部未解決**になった。
+  置き場所はクリック経路（`HandleReparse`）。
+- **クライアントに残るもの**: selection / `expandedKeys` / `caretByKey`（＝UI の状態）。
+  `nodeKey` はこの 3 つと `TreeItem.id` / label URI にだけ使う。
+- テスト: `ReparseDecisionTests`（4 件）
+  - 同じノードの連続クリックは parse しない（parse 回数と `parseKey` で固定）
+  - **別ノードのクリックは必ず parse する**
+  - `force` は変化が無くても parse する
+  - file ノードのクリックは重複を skip するが、**編集後は parse する**
+  `WebviewScriptTests.HierarchyClient_SendsTheClickAndKeepsNoParseState` が
+  **クライアント側の parse 状態の再来を禁止**する（`DoesNotContain`）。
+- **あわせて既存のフレーキーを 1 件修正**: `CrossProjectInstanceParseTests` だけが
+  `WorkspacePreparationTestWait.WaitForPrepared` を呼んでおらず、**背景の
+  workspace scan とクリックが競合**していた（クラス単独では合格、同時実行で
+  3 件中 1 件が毎回違うテストで落ちる）。待つようにして決定化。
+
+### 再 parse はノード単位でまとめる (撤回 — 上の「parse するかはサーバが決める」が正)
 
 - **症状**: rtl hierarchy のノードをクリックすると**同じものが何度も parse され、
   なかなか終わらない**。

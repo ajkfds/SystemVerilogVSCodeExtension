@@ -1162,7 +1162,7 @@ public class WebviewScriptTests
     }
 
     /// <summary>
-    /// One click must cost ONE parse per node, however many events it fires.
+    /// The client must NOT decide whether a click needs a parse.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -1170,73 +1170,53 @@ public class WebviewScriptTests
     /// the same document over and over and the view never seemed to finish.
     /// </para>
     /// <para>
-    /// <b>Why.</b> A single click reaches the re-parse through several paths:
-    /// <c>onDidChangeSelection</c>, <c>onDidExpandElement</c> (an expandable
-    /// node both expands and gets selected) and the item's <c>command</c>. Each
-    /// one used to send its own <c>rtl/reparse</c>. On top of that,
-    /// <c>reparseAndRefresh</c> ends with a redraw, the redraw can move the
-    /// selection, and that arrives back at the same node - a fresh parse each
-    /// time, so the burst only stopped when the events happened to settle.
+    /// <b>Why the client cannot fix that.</b> Whether a click costs a parse
+    /// depends on the parse cache (<c>ParsedDocument.KeyGenerator</c>), the
+    /// project's dependency generation and the document version. All three are
+    /// server-side, so a client-side judgement cannot be right - and the first
+    /// attempt to keep one here proved it: it coalesced the repeated requests
+    /// but let a child node stay "done" after its parent's parameter override
+    /// changed, and it could not see that two different nodes resolve to the
+    /// same content (a diamond), so both were parsed.
     /// </para>
     /// <para>
-    /// <b>The fix.</b> The gate is PER NODE, never global: a node that is
-    /// already parsing is joined rather than re-requested, and a node that
-    /// already parsed is skipped. Another node's click is still processed
-    /// immediately, which is the property that must not be lost.
-    /// </para>
-    /// <para>
-    /// <b>And it must not become a cache.</b> Collapsing a node forgets it (and
-    /// its subtree), so folding a node shut and opening it again DOES parse
-    /// again; an explicit refresh forgets everything.
+    /// <b>The rule.</b> The client sends the click's coordinates and lets the
+    /// server answer. It keeps no parse state at all: no "already parsed" mark,
+    /// no in-flight map, no per-file chain. What it keeps is view state -
+    /// selection, expansion, caret - which is what a UI owns.
     /// </para>
     /// </remarks>
     [Fact]
-    public void HierarchyReparse_IsCoalescedPerNode_AndReParsesAfterCollapse()
+    public void HierarchyClient_SendsTheClickAndKeepsNoParseState()
     {
         string text = StripComments(ReadScript("hierarchy.js"));
 
-        // Both stores are keyed by the node, not by a single "busy" flag: a
-        // global lock would block a click on ANOTHER node while this one parses.
-        Assert.Contains("_reparseInFlight", text);
-        Assert.Contains("reparsedKeys", text);
-        Assert.Contains("nodeKey(", text);
+        // No parse bookkeeping on the client. These were the coalescing stores;
+        // their return would mean the decision drifted back across the wire.
+        Assert.DoesNotContain("reparsedKeys", text);
+        Assert.DoesNotContain("_reparseInFlight", text);
+        Assert.DoesNotContain("_reparseChain", text);
+        Assert.DoesNotContain("invalidateReparse", text);
+        // ... and no "is the document still at this version" check, which is
+        // the same judgement in another shape.
+        Assert.DoesNotContain("_documentVersion", text);
 
-        // The method takes the NODE, so it has something to coalesce on.
-        int method = text.IndexOf("async reparseAndRefresh(node,", StringComparison.Ordinal);
-        Assert.True(method >= 0, "reparseAndRefresh must take the node");
-        int next = text.IndexOf("invalidateReparse(", method, StringComparison.Ordinal);
-        Assert.True(next > method, "reparseAndRefresh body not found");
-        string body = text.Substring(method, next - method);
-
-        // The two gates: joined while running, skipped when already parsed ...
-        Assert.Contains("_reparseInFlight.get(key)", body);
-        // ... where "already parsed" is qualified by the document VERSION, so an
-        // edit makes the mark stale and the next click parses again.
-        Assert.Contains("reparsedKeys.get(key) === version", body);
-        Assert.Contains("_documentVersion(uri)", body);
-        // ... and the parse request itself happens ONCE, after the gates.
+        // The click is reported unconditionally: one request per call, with the
+        // coordinates the server needs to decide for itself.
+        int method = text.IndexOf("async reparseAndRefresh(", StringComparison.Ordinal);
+        Assert.True(method >= 0, "reparseAndRefresh is missing");
+        string body = text.Substring(method, 2000);
         Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(
             body, @"client\.request\('rtl/reparse'").Count);
+        Assert.Contains("instancePathSegments", body);
+        Assert.Contains("parentUri", body);
 
-        // An explicit refresh makes the nodes parseable again.
-        int refresh = text.IndexOf("refresh() {", StringComparison.Ordinal);
-        Assert.True(refresh >= 0);
-        string refreshBody = text.Substring(refresh, 600);
-        Assert.Contains("invalidateReparse()", refreshBody);
+        // An explicit re-parse is marked as such, so the server knows the user
+        // is overriding "nothing changed" - it is not the client deciding.
+        Assert.Contains("params.force = true", body);
 
-        // A collapse forgets the node, so re-expanding parses again. Without
-        // this the coalescing would silently become a cache.
-        int collapse = text.IndexOf("onDidCollapseElement", StringComparison.Ordinal);
-        Assert.True(collapse >= 0);
-        string collapseBody = text.Substring(collapse, 700);
-        Assert.Contains("invalidateReparse(e.element)", collapseBody);
-
-        // A collapse takes the descendants with it: their keys start with the
-        // collapsed node's key, so they are dropped by prefix.
-        int invalidate = text.IndexOf("invalidateReparse(node)", StringComparison.Ordinal);
-        Assert.True(invalidate >= 0);
-        string invalidateBody = text.Substring(invalidate, 900);
-        Assert.Contains("startsWith(", invalidateBody);
+        // The redraw still happens: the tree must describe the clicked node.
+        Assert.Contains("this.refreshTree()", body);
     }
 
     /// <summary>

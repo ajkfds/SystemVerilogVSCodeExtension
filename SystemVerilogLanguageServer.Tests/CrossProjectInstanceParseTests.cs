@@ -46,6 +46,15 @@ public class CrossProjectInstanceParseTests : IDisposable
         });
         using JsonDocument doc = JsonDocument.Parse(initialize);
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The workspace scan runs in the BACKGROUND (see
+        // WorkspacePreparationTestWait). Every other test class waits here; this
+        // one did not, so the scan raced the click: the files were registered
+        // and parsed while the test was already re-parsing and expanding, which
+        // made the three tests in this class fail intermittently - and only when
+        // run together, because a warm background thread changed the timing.
+        // Measured before the fix: 1 of 3 failing per run, a different one each
+        // time; passing when the class was run alone.
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 
