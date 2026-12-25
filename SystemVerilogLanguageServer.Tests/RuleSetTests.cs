@@ -41,6 +41,12 @@ public class RuleSetTests : IDisposable
         });
         using JsonDocument doc = JsonDocument.Parse(initialize);
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+        // The workspace scan runs in the BACKGROUND (see
+        // WorkspacePreparationTestWait). Every other class waits here; without
+        // it the scan's own parses publish diagnostics WHILE the test is
+        // collecting, so a URI ends up with two publishes and a test that takes
+        // the first one sees the wrong severity (or a duplicate).
+        WorkspacePreparationTestWait.WaitForPrepared(handler);
         return handler;
     }
 
