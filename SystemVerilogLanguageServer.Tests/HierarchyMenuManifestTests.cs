@@ -179,14 +179,100 @@ public class HierarchyMenuManifestTests
     }
 
     /// <summary>
-    /// The extension registers an implementation for each generated command id;
-    /// if the list in hierarchy.js and the catalog disagree, VS Code shows
-    /// "command not found" (or a C# entry silently does nothing).
+    /// The extension registers an implementation for each generated command id -
+    /// by ASKING for them, not from a list of its own.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This used to compare a hand-written <c>GENERATED_HIERARCHY_MENU_IDS</c>
+    /// array in hierarchy.js against the generator. That works only while
+    /// nothing outside the repository adds a row, and the wrapper exists to add
+    /// rows: a contributed row was written into <c>package.json</c> so VS Code
+    /// showed it, but the client had never registered its command, so clicking
+    /// it reported "command not found".
+    /// </para>
+    /// <para>
+    /// The client now fetches the ids at run time
+    /// (<c>rtl/hierarchyMenuCommandIds</c>), so the property to pin is that it
+    /// does NOT carry a copy: a list here would be a second source that can
+    /// disagree with the catalog again.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void HierarchyJs_FetchesTheGeneratedCommandIds_AndCarriesNoCopy()
+    {
+        string text = File.ReadAllText(Path.Combine(FindExtensionRoot(), "hierarchy.js"));
+
+        // No hard-coded array (the shape that made a wrapper row unreachable).
+        Assert.DoesNotContain("GENERATED_HIERARCHY_MENU_IDS = [", text);
+        // It asks the server instead ...
+        Assert.Contains("rtl/hierarchyMenuCommandIds", text);
+        // ... and registers what came back, through the shared prefix.
+        Assert.Contains("GENERATED_COMMAND_PREFIX + entryId", text);
+    }
+
+    /// <summary>
+    /// The request the client asks for ids with answers from the SAME catalog
+    /// <c>package.json</c> is generated from.
+    /// </summary>
+    /// <remarks>
+    /// That equality is what makes a fetched id always a declared one - the
+    /// property the old array comparison was trying to protect.
+    /// </remarks>
+    [Fact]
+    public void TheCommandIdRequest_MatchesTheGeneratedManifest()
+    {
+        List<string> expected = new();
+        foreach (SystemVerilogCore.Menus.ManifestCommand command
+                 in SystemVerilogCore.Menus.HierarchyMenuManifest.Build().Commands)
+        {
+            string id = command.Command;
+            if (!id.StartsWith(SystemVerilogCore.Menus.HierarchyMenuManifest.CommandPrefix,
+                    StringComparison.Ordinal))
+            {
+                continue;
+            }
+            expected.Add(id.Substring(
+                SystemVerilogCore.Menus.HierarchyMenuManifest.CommandPrefix.Length));
+        }
+        expected.Sort(StringComparer.Ordinal);
+
+        // The handler returns an anonymous object; read it back the way the
+        // client does (JSON), so the property names are part of what is pinned.
+        string json = System.Text.Json.JsonSerializer.Serialize(
+            SystemVerilogCore.Menus.HierarchyMenuManifest.CommandIds());
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Equal(
+            SystemVerilogCore.Menus.HierarchyMenuManifest.CommandPrefix,
+            doc.RootElement.GetProperty("prefix").GetString());
+
+        List<string> actual = new();
+        foreach (System.Text.Json.JsonElement id in doc.RootElement.GetProperty("ids").EnumerateArray())
+        {
+            actual.Add(id.GetString() ?? string.Empty);
+        }
+        actual.Sort(StringComparer.Ordinal);
+        Assert.Equal(expected.ToArray(), actual.ToArray());
+    }
+
+    /// <summary>
+    /// Kept for the package.json side: the generated rows and the catalog agree.
     /// </summary>
     [Fact]
-    public void HierarchyJs_RegistersEveryGeneratedCommandId()
+    public void GeneratedCommands_AreFetchedNotCopied()
     {
-        string[] ids = ReadHierarchyJsIds();
+        // The client no longer carries a list: it asks for the ids. What can
+        // still drift is the REQUEST's answer vs the generated manifest, so
+        // that is what this pins.
+        string json = System.Text.Json.JsonSerializer.Serialize(
+            SystemVerilogCore.Menus.HierarchyMenuManifest.CommandIds());
+        using System.Text.Json.JsonDocument doc = System.Text.Json.JsonDocument.Parse(json);
+        List<string> ids = new();
+        foreach (System.Text.Json.JsonElement id
+                 in doc.RootElement.GetProperty("ids").EnumerateArray())
+        {
+            ids.Add(id.GetString() ?? string.Empty);
+        }
 
         // The expectation comes from the GENERATOR, not from the live catalog.
         //
@@ -212,9 +298,8 @@ public class HierarchyMenuManifestTests
         }
         expected.Sort(StringComparer.Ordinal);
 
-        string[] actual = ids;
-        Array.Sort(actual, StringComparer.Ordinal);
-        Assert.Equal(expected.ToArray(), actual);
+        ids.Sort(StringComparer.Ordinal);
+        Assert.Equal(expected.ToArray(), ids.ToArray());
     }
 
     private static readonly (string ContextValue, SystemVerilogCore.Menus.HierarchyMenuCatalog.AppliesTo Applies)[] NodeKinds =

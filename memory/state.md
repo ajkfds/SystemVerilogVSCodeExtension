@@ -1,6 +1,36 @@
 # 現在の状態
 
-- 最終更新: **3 件（push 欠落 / parse の非同期化 / parse 速度）を修正**。
+- 最終更新: **6 件中 2 件を修正**（4 件は既に実装済みと確認）。
+  - **① HierarchyParse の `KeyGenerator` ガード** — **実装済み**（`ParseInstanceNode`
+    が全パスで照合。All Items でも有効）。
+  - **② SimulationSetup の深さ上限 → `WasTruncated`** — **実装済み**
+    （`SimulationSetup.cs` の `traversal.Truncated` → `AddIncomplete`、
+    `HierarchyAnalysisResult.WasTruncated` → `LspHandler.cs`）。
+  - **③ 複数プロジェクトのインスタンス解決** — **実装済み**（`GetFileForUri` が
+    全プロジェクト横断。`// @project` の cross-project テストあり）。
+  - **④ 削除済みファイルと didOpen の競合** — **修正**。
+    `PruneDeletedWorkspaceFiles` が「開いているか」を**別ロックで判定してから**
+    削除していたため、間に `didOpen` が入ると**編集中のバッファが消えた**。
+    → `RemoveUnlessOpen` で**判定と削除を同じ `_openUrisLock` の 1 区間**に。
+    **注意**: 競合を再現するテストは**書けない**（窓が数命令幅。実際、
+    rescan+didOpen を並走させるテストは**バグがあっても通った**）。
+    代わりに `PruneUnderTheOpenLockTests` で**構造**を固定（同一クリティカル
+    セクション／判定が削除より前／直接 `RemoveFile` しない）。
+  - **⑤ Wrapper メニューの登録** — **実行時生成に変更**。
+    `hierarchy.js` の `GENERATED_HIERARCHY_MENU_IDS`（手書き配列）を**撤去**し、
+    `rtl/hierarchyMenuCommandIds` で**取得**する。CLI も
+    `--hierarchy-menu-command-ids` を追加（server / wrapper 両方）。
+    wrapper が足した行が**クライアントを触らずに**動く。
+  - **⑥ フォームの入力保持とタイトル転送** — **修正**。
+    `uiRenderer.js` が応答ごとに DOM を作り直し `field.value` にサーバ値を
+    書いていたため、**遅れて届いた古い応答で入力が巻き戻り**、caret が末尾へ
+    飛んだ。→ `PENDING_INPUT`（値＋選択範囲、**サーバ値より優先**）、
+    `FOCUSED_INPUT`（再構築後の focus 復元）、`RENDER_SEQ`（**古い応答を捨てる**）。
+    `uiView.js` はタイトルを**分岐より前**で転送（起動経路に依らず乗る）。
+  テスト **739 件合格**、`dotnet build` 0 エラー。
+  詳細は下の「prune は open ロックの中で行う (確定)」「フォームは未確認入力を
+  保持する (確定)」「メニュー id は実行時に取得する (確定)」。
+- 直前: **3 件（push 欠落 / parse の非同期化 / parse 速度）を修正**。
   1. **ModuleInstance クリックで下層が展開されない — 真因は push の配線漏れ**。
      `VerilogItem.PresentationChanged` は**アイテム上のイベント**なのに、
      `LspHandler` は core の `PresentationChangedNotification` に代入しただけで、
@@ -1954,6 +1984,62 @@
   - `await revealAndReparse(` の呼び出しが **2 箇所以上**あること
   - その先が `reparseAndRefresh` であること
   - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
+
+### prune は open ロックの中で行う (確定)
+
+- **症状**: 走査が削除候補を列挙した後、削除前に `didOpen` が届くと
+  **編集中のファイルがプロジェクトから取り除かれる**。
+- **原因**: `PruneDeletedWorkspaceFiles` が
+  1. `IsOpenUri()` で判定（**ロックを取ってすぐ離す**）
+  2. ループで `project.RemoveFile()`
+  の**2 つのクリティカルセクション**だった。間に `didOpen` が入れる。
+- **修正**: `RemoveUnlessOpen(candidates, remove)` を追加し、
+  **判定と削除を同じ `_openUrisLock` の中で**行う（`WithOpenUriRegistration`
+  と同じロック）。`didOpen` が先なら skip、後なら再登録されるので**どちらでも
+  バッファが勝つ**。
+- **テストの教訓（重要）**: この種の TOCTOU は**並走テストでは捕まらない**。
+  `rescan` と `didOpen` を同時に走らせるテストを書いたが、**バグを戻しても
+  通った**（窓が数命令幅）。→ `PruneUnderTheOpenLockTests` で**構造**を固定:
+  同一 `lock` 内／判定が削除より前／prune が `RemoveFile` を直接呼ばない。
+  **修正を戻すとこのテストは落ちる**ことを確認済み。
+- `DeletedFileVsDidOpenTests` は振る舞い側（open は残る／closed は消える／
+  交互実行で不変条件）。
+
+### フォームは未確認入力を保持する (確定)
+
+- **症状**: フォーム入力中に**古い応答で入力値とカーソル位置が巻き戻る**。
+- **原因**: 1 打鍵ごとに要求を出し、応答は**順不同で返り得る**。`uiRenderer.js`
+  は応答ごとに `render()` で **DOM を全破棄→再構築**し、
+  `field.value = node.value`（サーバ値）を書いていた。よって
+  **最後の打鍵より前に作られた応答**が古いテキストを書き戻し、caret も
+  末尾へ飛ぶ。
+- **修正**（`uiRenderer.js`）:
+  - `PENDING_INPUT[nodeId] = { value, selectionStart, selectionEnd }` を
+    `input` で記録し、**サーバ値より優先**して復元。サーバ値と一致したら破棄
+    （往復が追いついた合図）。
+  - `FOCUSED_INPUT` を再構築**前**に覚え、**後**に `.focus()` と caret を復元。
+  - `RENDER_SEQ`: `message.seq` が画面のツリーより古ければ**捨てる**
+    （seq は任意。無いホストは常に最新として扱う＝ワイヤの新要件にしない）。
+- **タイトル**: `uiView.js` が `params.title` を
+  **`documentFree` 分岐の中だけで**設定していたため、node 経由・editor 経由の
+  起動でタイトルが落ちていた。→ **分岐より前**で設定。
+
+### メニュー id は実行時に取得する (確定)
+
+- **症状**: wrapper が足したメニュー行をクリックすると
+  **"command not found"**。
+- **原因**: `hierarchy.js` が `GENERATED_HIERARCHY_MENU_IDS` を**手書き**で持ち、
+  テストが C# カタログと比較していた。リポジトリ外（wrapper の設定）が行を
+  足すと、`package.json` には載るが**クライアントは command を登録しない**。
+- **修正**: **実行時に取得**する。
+  - サーバ: `rtl/hierarchyMenuCommandIds` → `HierarchyMenuManifest.CommandIds()`。
+  - CLI: `--hierarchy-menu-command-ids`（server / wrapper 共通の
+    `LspManifestTools`）。
+  - クライアント: `registerGeneratedMenuCommands()` が取得して登録。
+    取得は**非同期・非ブロッキング**で、失敗しても QuickPick フォールバック
+    （"Show Menu…"）で行は動く。成功するまで push のたびに再試行。
+  - `GENERATED_HIERARCHY_MENU_IDS` は**撤去**。テストは
+    「コピーを持たない／要求する／応答が manifest と一致する」に反転。
 
 ### push はファクトリで購読する (確定)
 

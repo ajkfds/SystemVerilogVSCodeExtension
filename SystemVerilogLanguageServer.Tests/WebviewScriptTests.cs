@@ -364,6 +364,73 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// A reply the user has already typed past must not roll the field back.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> The field jumped back (and the caret flew to
+    /// the end) while typing into a form.
+    /// </para>
+    /// <para>
+    /// <b>Why.</b> Every keystroke sends a request and the answers are not
+    /// guaranteed to arrive in order. The renderer rebuilt the DOM from each
+    /// answer and wrote the server's value into the field, so a reply produced
+    /// BEFORE the last keypress put the older text back.
+    /// </para>
+    /// <para>
+    /// <b>What must hold.</b> The user's unconfirmed text outranks the server's
+    /// value; the caret / selection survive the rebuild; the field that had the
+    /// focus gets it back; and a reply tagged older than the tree on screen is
+    /// dropped rather than painted.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Renderer_KeepsTheTypedTextAndCaret_WhenAStaleReplyArrives()
+    {
+        string text = StripComments(ReadScript("uiRenderer.js"));
+
+        // The unconfirmed input is remembered per node ...
+        Assert.Contains("PENDING_INPUT", text);
+        // ... recorded on every keystroke, with the selection ...
+        Assert.Contains("selectionStart", text);
+        Assert.Contains("selectionEnd", text);
+        // ... and it WINS over the server's value when the field is built.
+        Assert.Contains("pending ? pending.value : serverValue", text);
+
+        // The focus is remembered before the rebuild and restored after it,
+        // otherwise the next keystroke goes to the keyboard model.
+        Assert.Contains("FOCUSED_INPUT", text);
+        Assert.Contains(".focus()", text);
+
+        // An out-of-order reply is dropped, not painted.
+        Assert.Contains("RENDER_SEQ", text);
+        Assert.Contains("message.seq < RENDER_SEQ", text);
+    }
+
+    /// <summary>
+    /// The form's title travels with every entry point.
+    /// </summary>
+    /// <remarks>
+    /// It used to be forwarded only in the "no node, no document" branch, so a
+    /// form opened from a menu row or from an editor lost the title the server
+    /// had decided and the panel fell back to a generic one.
+    /// </remarks>
+    [Fact]
+    public void UiView_ForwardsTheTitleFromEveryEntryPoint()
+    {
+        string text = StripComments(ReadScript("uiView.js"));
+
+        // Set on the params object BEFORE the branch, so no path can miss it.
+        int title = text.IndexOf("params.title = options.title", StringComparison.Ordinal);
+        Assert.True(title >= 0, "uiView.js must forward the form title");
+
+        int nodeBranch = text.IndexOf("if (options.node)", StringComparison.Ordinal);
+        Assert.True(nodeBranch >= 0, "the node branch is missing");
+        Assert.True(title < nodeBranch,
+            "the title must be forwarded before the entry-point branches, not inside one");
+    }
+
+    /// <summary>
     /// The style / state names the server serialises must be the ones the
     /// renderer's CSS keys on. The converter emits camelCase, and the CSS uses
     /// kebab-case class suffixes, so both spellings are checked.
