@@ -1,6 +1,34 @@
 # 現在の状態
 
-- 最終更新: **walk の parse 判断 4 点を要件どおりに揃えた**（実装 + テスト）。
+- 最終更新: **3 件（push 欠落 / parse の非同期化 / parse 速度）を修正**。
+  1. **ModuleInstance クリックで下層が展開されない — 真因は push の配線漏れ**。
+     `VerilogItem.PresentationChanged` は**アイテム上のイベント**なのに、
+     `LspHandler` は core の `PresentationChangedNotification` に代入しただけで、
+     **どのノードのイベントにも購読していなかった**（`PresentationChanged +=` が
+     リポジトリ全体で 0 件）。`VerilogTreeUpdater` のコメントは
+     「language server は LspHandler から購読する」と書いており、**実装漏れ**。
+     → `VerilogItemFactory`（全ノードが通る唯一の場所）で購読するようにした。
+     コンストラクタに `presentationChanged` を追加し、`Adopt()` で
+     `node.PresentationChanged += presentationChanged`。
+     **push は同期**（作業中のスレッドから、`LspStreamWriter` が直列化する）。
+     非同期にすると「通知を素の List に集めるテスト」が壊れる（実測）。
+  2. **Parse が非同期でない — ホストのメッセージループが直列だった**。
+     `LspServerHost` は 1 本の `while` で `TryHandleRequest` を**同期呼び出し**して
+     いたので、ハンドラが parse している間**他のコマンドを受け付けなかった**。
+     → `initialize` / `shutdown` 以外の**リクエストを `Task.Run` で並行実行**。
+     通知は**順序が意味を持つ**（didChange → その parse）ので**インラインのまま**。
+     さらに `rtl/reparse` の Phase 1 も**背景化**（応答は即返し、レベルは push で届く）。
+  3. **Parse 速度が遅い — O(ノード数 × ファイル数) だった**。
+     `GetTreeNodeChildren` が**ノードごとに** `EnsureWorkspaceIndexed()` を呼び、
+     それが `project.Files`（**get のたびに List を新規生成**）を全走査していた。
+     1000 ファイル × 1000 ノード = 100 万回の辞書引き + 1000 個の List 確保。
+     → ノード列挙から `EnsureWorkspaceIndexed()` を**撤去**（索引はワークスペース
+     レベルの処理 = `IndexFiles` / rescan で行う）。`EnsureProjectIndexed` は
+     `FilesInternal` を直接回してアロケーションも止めた。
+  テスト **730 件合格**（2 回連続）、`dotnet build` 0 エラー。
+  詳細は下の「push はファクトリで購読する (確定)」「要求は並行、通知は順序どおり (確定)」
+  「ノード列挙でワークスペース索引を回さない (確定)」。
+- 直前: **walk の parse 判断 4 点を要件どおりに揃えた**（実装 + テスト）。
   1. **`KeyGenerator` による再 parse 抑止は全パスで働く**。以前は
      `ParseInstanceNode` の cache 照合が `if (!IgnoreReparseRequest && ...)` で、
      **Parse All Items のときだけ無効化**されていた。内容の同一性
@@ -1926,6 +1954,62 @@
   - `await revealAndReparse(` の呼び出しが **2 箇所以上**あること
   - その先が `reparseAndRefresh` であること
   - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
+
+### push はファクトリで購読する (確定)
+
+- **症状**: ModuleInstance をクリックしても RtlHierarchy の下層が展開されない。
+- **真因**: `VerilogItem.PresentationChanged` は**アイテム上のイベント**。
+  `LspHandler` は `core.PresentationChangedNotification = ...` と**代入しただけ**で、
+  **どのノードのイベントにも購読していなかった**。`PresentationChanged +=` は
+  リポジトリ全体で **0 件**。`NotifyPresentationChanged()` は
+  **空の購読リストに発火**し、`rtl/hierarchyInvalidated` は**一度も飛ばなかった**。
+  `VerilogTreeUpdater` のドキュメントは「language server は LspHandler から
+  購読する」と書いており、**実装漏れ**（コメントだけが先にあった）。
+- **修正**: `VerilogItemFactory` のコンストラクタに `presentationChanged` を追加し、
+  `Adopt()`（**全ノードが通る唯一の場所**）で購読する。
+  新しいノード種別が購読を忘れることが**構造的に不可能**になる。
+- **同期で push する**。`LspStreamWriter` がフレームを直列化するので追加スレッド不要。
+  **非同期（`Task.Run` + 遅延）にすると壊れる**：テストが通知を素の
+  `List<string>` に集めており、`List.Add` はスレッドセーフでないため
+  取りこぼし/破損が起きる（実測: `RuleSetTests` が落ちた）。
+- **間引かない**。「もう push したから」と落とすのが、まさにレベルが見えない原因。
+  クライアント（VS Code）側が tree change event をまとめるので、burst は 1 回の再描画。
+- テスト: `HierarchyPushTests.ALevelThatLandsDuringAClick_ReachesTheClient`
+  - **クリック前の件数から数える**（`initialize` が既に 2 回 push するので、
+    「0 件でない」では購読を外しても通ってしまう — 実際に最初は見逃した）。
+  - 購読を外すと**落ちる**ことを確認済み。
+
+### 要求は並行、通知は順序どおり (確定)
+
+- **症状**: parse に入っている間、他のコマンドを受け付けない。
+- **真因**: `LspServerHost` の `while` ループが `TryHandleRequest` を**同期呼び出し**。
+  ハンドラが返るまで次のメッセージを**読まない**。
+  さらに `rtl/reparse` の Phase 1 が**要求スレッドで** parse していた。
+- **修正**:
+  - `initialize` / `shutdown` **以外のリクエストを `Task.Run` で並行実行**。
+    この 2 つだけは「何も走る前に答える」必要があるので**インライン**。
+  - **通知はインラインのまま**。`didChange` → その parse という**順序が意味を持つ**。
+  - `rtl/reparse` の Phase 1 を**背景化**（`ReparseLevelInBackgroundFor`）。
+    応答は即返り、レベルは push で届く。`TryMaterializeClickedLevel` は削除。
+- **テスト側の追随**: Phase 1 が同期でなくなったので、
+  `WaitForPendingLevelParses()` を挟む（`InstanceParseRetryTests` 2 件 /
+  `HierarchyWalkPhasesTests` 2 件）。実クライアントは push で知るので待たない。
+
+### ノード列挙でワークスペース索引を回さない (確定)
+
+- **症状**: 要素が多いと 1 parse 1ms でも秒間数十 parse しか出ない。
+- **真因**: `GetTreeNodeChildren` が**ノード 1 つにつき 1 回**
+  `EnsureWorkspaceIndexed()` を呼び、それが `project.Files` を**全走査**していた。
+  しかも `InMemoryProject.Files` は **get のたびに `new List<>`** する実装。
+  → **O(ノード数 × ファイル数)** + ノード数ぶんの List 確保。
+  1000 ファイル / 1000 ノードで 100 万回の辞書引き。
+- **修正**: ノード列挙から `EnsureWorkspaceIndexed()` を**撤去**。
+  索引は**ワークスペースレベルの出来事**（ファイル出現 / root 判明）で行う:
+  `IndexFiles`（initialize / rescan）、`LoadWorkspaceFiles`。
+  個々のファイルは `EnsureBuiltForResolve()` が歩く経路で昇格させる。
+  `EnsureProjectIndexed` は `FilesInternal` を直接回すよう変更（アロケーション無し）。
+- **注意**: これを `Rebuild()` の中に置くと**フル parse の 2 パス目が壊れる**
+  （前方参照が全部未解決になる）。触るなら `HandleReparse` 側で。
 
 ### walk の parse 判断 (確定)
 

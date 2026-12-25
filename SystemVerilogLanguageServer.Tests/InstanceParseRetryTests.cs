@@ -186,7 +186,7 @@ public class InstanceParseRetryTests : IDisposable
     public void ExpandingTheSameInstanceTwice_ShowsTheChildrenBothTimes()
     {
         (string topUri, string midUri) = WriteDesign();
-        LspHandler handler = CreateHandler(out _);
+        LspHandler handler = CreateHandler(out InMemorySystemVerilogCore core);
         OpenAll(handler, topUri, midUri);
 
         // What the client does on a click: re-parse the node's document AS the
@@ -198,6 +198,13 @@ public class InstanceParseRetryTests : IDisposable
             parentUri = topUri,
             instancePathSegments = new[] { "u_mid" },
         });
+
+        // <b>Wait for the click's level parse.</b> `rtl/reparse` no longer parses
+        // it on the request thread (that stopped the whole message loop for the
+        // duration of a large module); it starts the parse and answers at once,
+        // and the client re-asks when the push arrives. A test has no push, so
+        // it waits here - the same wait the other expand tests use.
+        core.WaitForPendingLevelParses();
 
         // top -> u_mid -> u_leaf
         // The instance node is what the user clicks; find it by label.
@@ -233,6 +240,10 @@ public class InstanceParseRetryTests : IDisposable
             parentUri = topUri,
             instancePathSegments = new[] { "u_mid" },
         });
+
+        // The click's level parse now runs in the background (see the note in
+        // the test above), so wait for it before listing.
+        core.WaitForPendingLevelParses();
 
         string midToken = RequireToken(handler, "u_mid");
 

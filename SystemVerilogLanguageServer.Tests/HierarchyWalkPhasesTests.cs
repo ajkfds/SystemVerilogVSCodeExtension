@@ -149,6 +149,14 @@ public class HierarchyWalkPhasesTests : IDisposable
         // Resolving the chain builds top.sv's own level (it has to, to find
         // u_mid). Phase 1 must then have gone one level FURTHER and parsed the
         // clicked instance, so its children are already there.
+        //
+        // Phase 1 runs in the BACKGROUND now, so wait for it: it used to run on
+        // the request thread, which meant `rtl/reparse` did not answer until a
+        // large module had finished parsing and the whole message loop was
+        // blocked for that long. The client is told by the push and re-asks; a
+        // test has no push, so it waits here.
+        core.WaitForPendingLevelParses();
+
         InMemoryFile top = FindFile(handler, topUri);
         SystemVerilogCore.Data.VerilogItem mid = Assert.Single(
             top.Items.GetSnapShot(), child => child.Name == "u_mid");
@@ -301,6 +309,12 @@ public class HierarchyWalkPhasesTests : IDisposable
             parentUri = topUri,
             instancePathSegments = new[] { "u_leaf2" },
         });
+
+        // Phase 1 runs in the BACKGROUND now (it used to run on the request
+        // thread, which blocked the whole message loop while a large module
+        // parsed). The client learns it landed from the push and re-asks; a test
+        // has no push, so it waits here.
+        core.WaitForPendingLevelParses();
 
         // The level below u_leaf2 (u_leaf3) is what phase 2 fills in. Expand it
         // the way the client would, echoing the token for the chain rooted at
