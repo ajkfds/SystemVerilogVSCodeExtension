@@ -1,0 +1,286 @@
+# Parse の構造 (parse_architecture)
+
+このドキュメントは **RTL Hierarchy の parse がどこで決まり、どこで走り、
+どうやって階層を辿るか**をまとめたもの。実装の経緯は `memory/state.md` と
+`memory/history/` にあり、ここは**現在の構造**を説明する。
+
+---
+
+## 0. 三つの原則 (確定・最優先)
+
+このプロジェクトの parse は、以下の 3 つを**破らない**ように設計されている。
+個別の実装判断より優先する。
+
+### 原則 1 — クライアントは UI のイベントトリガに徹する
+
+`RtlEditorVscodeExtension/hierarchy.js` は **「ユーザーがどのノードを触ったか」を
+サーバに伝えるだけ**で、parse に関する判断・状態を一切持たない。
+
+- 持ってよいもの: 選択中のノード、展開済みノード (`expandedKeys`)、
+  caret 位置 (`caretByKey`)、ノードの同一性 (`nodeKey`)
+- **持ってはいけないもの**: 「parse 済み」フラグ、実行中 map、
+  ファイル単位の直列化、文書 version の比較、再 parse の抑止判定
+
+理由: **parse すべきかはデータ層の問い**であり、parse cache
+(`ParsedDocument.KeyGenerator`)・プロジェクトの依存世代
+(`TextChangeGeneration`)・文書 version はすべてサーバ側にある。
+クライアントはそれらを見られないので、判断を複製すると必ず食い違う
+（実際に食い違った: `memory/history/` の再 parse 関連の記録を参照）。
+
+固定しているテスト:
+`WebviewScriptTests.HierarchyClient_SendsTheClickAndKeepsNoParseState`
+（`reparsedKeys` / `_reparseInFlight` / `_reparseChain` / `_documentVersion` が
+**存在しないこと**を `DoesNotContain` で固定している）。
+
+### 原則 2 — サーバは非同期に動作し、LSP 応答をロックしない
+
+`initialize` / `shutdown` 以外の**リクエストは並行実行**される
+(`LspServerHost`)。重い処理は**応答を返してから**走らせる。
+
+- `rtl/reparse` は**即答**する。階層の parse は背景で走り、
+  結果は `rtl/hierarchyInvalidated` の push で届く
+- `rtl/hierarchy`（列挙）は**parse しない**。既に持っている結果だけを返し、
+  足りない分は背景で parse して push する
+- 通知（`didChange` など）は**順序が意味を持つ**のでインライン処理のまま
+
+理由: 以前はハンドラを読み取りループ内で同期実行していたため、
+**1 つの parse が終わるまで他のコマンドを受け付けなかった**。
+
+### 原則 3 — parse 探索の投入はすべてサーバ側で制御する
+
+**どのノードを、どの順序で、何回 parse するか**はサーバだけが決める。
+
+- クライアントは座標（`uri` / `instancePathSegments` / `parentUri`）を送るだけ
+- 重複の排除・キャッシュ・依存の無効化・打ち切りはすべてサーバ側
+- クライアントは「もう parse したから送らない」という制御をしない
+  （**送ってよい**。サーバが安く落とす）
+
+---
+
+## 1. 全体の流れ
+
+```
+[クライアント]                      [サーバ]                        [データ層]
+     │                                  │                               │
+  クリック ─────────────────────────►  rtl/reparse                      │
+     │                                  │  ・即答（parse は背景）        │
+     │                                  ├─ ReparseLevelInBackgroundFor ──► 対象レベルを parse
+     │                                  ├─ StartHierarchyWalk ──────────► 下層を背景 walk
+     │                                  │                               │
+     │  ◄──── rtl/hierarchyInvalidated ─┤  (レベルが landed するたび)    │
+     │                                  │                               │
+  再取得 ─────────────────────────►  rtl/hierarchy                     │
+     │  ◄──── ノード一覧 ───────────────┤  ・parse しない               │
+     │                                  ├─ ScheduleLevelParse ─────────► 足りない分を背景 parse
+```
+
+**ポイント**: クライアントは「クリック → 再取得」を繰り返すだけで、
+parse が何回走るかを知らないし、知る必要もない。
+
+---
+
+## 2. 二つの `ReparseRequested` (名前空間で区別する)
+
+**同名だが無関係なフラグが 2 つある。** 混同すると設計を読み違える。
+
+| | `VerilogItem.ReparseRequested` | `ParsedDocument.ReparseRequested` |
+|---|---|---|
+| 意味 | **このノードの parse 結果は古い可能性がある** | **この parse 結果には未解決参照が含まれる** |
+| 既定 | `true`（未 parse のノードは古い） | `true` |
+| 単位 | **アイテム**（＝階層のノード） | **parse 結果**（1 ファイル / 1 インスタンス） |
+| 用途 | 階層 walk が「このノードを parse するか」を判断 | `ReparseUnresolved` が「再 parse するか」を判断 |
+| 消去 | parse 成功時 (`ClearReparseRequest`) | 新しい parse 結果で置き換わる（明示的クリアは無い） |
+
+### 2.1 `VerilogItem.ReparseRequested` — アイテムの鮮度
+
+設定される場所:
+
+| 契機 | 場所 | 範囲 |
+|---|---|---|
+| 編集 (`didChange`) | `InMemoryFile.SetText` → `RequestReparseForItems()` | **ファイル自身＋全子孫** |
+| 編集で tree shape が変化 | `LspHandler.RefreshInstanceLevels` | 同上＋**他ファイルの該当インスタンス** |
+| クリック | `MaterializeHierarchyLevel` | **そのノード 1 つ** |
+| 編集されたファイルを宣言元とするインスタンス | `ReparseInstancesFromFile` | 他ファイルのノード（その場で parse） |
+
+**「全子孫」の意味**: `VerilogItem.Items` を再帰的に辿った下位ノード。
+インスタンスノードは**自分専用の parameter override 適用済み parse** を
+キャッシュしているので、ファイルのテキストが変われば**すべてが別の設計**に
+なり得る。だから部分木ごとマークする。
+
+**「他ファイル」の意味**: 編集されたファイルを
+`InstancedBuildingBlock.File`（**宣言元**）とするインスタンスを持つ、
+**別のファイル**。`SourceItem`（インスタンスが書かれたファイル）ではない
+—— それで判定すると何も更新されない（実測記録あり）。
+
+消費 (`ParseInstanceItem`):
+
+```csharp
+if (!instance.ReparseRequested && IsInstanceParseCurrent(instance, source)) return;
+```
+
+**`return` は parse を飛ばすだけ**で、呼び出し側は**子へ進む**。
+「parse しない」と「下を探索しない」は別の答え。
+
+### 2.2 `ParsedDocument.ReparseRequested` — parse 結果の未解決性
+
+設定される場所:
+
+| 場所 | 意味 |
+|---|---|
+| `Root.cs` (ParseMode 分岐) | `LoadParse`（index parse）→ `true` / それ以外 → `false` |
+| `ModuleInstantiation.cs` | モジュール未解決 |
+| `Primary.cs` | 前方参照（定数関数など） |
+| `UdpInstantiation.cs` | UDP 未解決 |
+| `InterfaceInstance.cs` | interface 未解決 |
+| `CommentAnnotationItem.cs` | アノテーションのターゲット未解決 |
+
+`UnfoundModules` は**後の parse 結果でしか置き換わらない**（クリアされない）。
+だから「一度 unfound を記録したファイル」は、新しい parse をしない限り
+unfound を報告し続ける。
+
+---
+
+## 3. 階層 walk の構造
+
+### 3.1 下方向（探索）
+
+```
+WalkFileToLeaves(file)
+ └─ EnsureBuiltForResolve()          … index parse なら本体まで parse
+ └─ 子ごとに WalkBelow(child)
+      └─ WaitForForegroundHierarchy  … 列挙要求が来ていれば譲る
+      └─ GetTreeNodeChildren         … ここでインスタンスが parse される
+      └─ 孫へ再帰
+```
+
+- **ファイル単位のスキップはしない**（以前あった `IsInstanceTreeCurrent` の
+  ファイルガードは撤去。粒度が誤りで、下方探索ごと止めていた）
+- 判断は**アイテム単位**。`return` しても子へ進む
+- **循環ガード**: パス上の `InstanceKey` を `HashSet` で持ち、同一パスでの
+  再訪を切る。深さ上限 `MaxWalkDepth = 512`（パラメータ再帰対策）
+
+### 3.2 上方向（未解決の解消）
+
+```
+WalkAllHierarchiesToLeaves
+ └─ 全ファイルを WalkFileToLeaves
+ └─ ReparseUnresolved
+      for (pass = 0; pass < MaxUnresolvedPasses; pass++)   // 4
+          unfound を持つファイルを Rebuild
+          if (reparseCount == 0) return;                    // 収束
+```
+
+**なぜ 1 パスで足りないか**: `UnfoundModules` は parse 時点の名前空間を見る。
+walk は**依存順ではなく walk 順**にファイルを parse するので、
+「先に parse されたファイル」は依存先がまだ登録されておらず unfound を記録する。
+1 パス目で再 parse しても、**その再 parse が別のファイルの依存先**なら波及する。
+
+**なぜ上限が要るか**: 本当に存在しないモジュールを参照している設計では
+unfound が永久に消えない。`reparseCount == 0`（＝何も変わらない）で正常終了し、
+それを超えるものは上限で打ち切る。
+
+---
+
+## 4. parse を安くする 3 つの仕組み
+
+| 仕組み | キー | 何を防ぐか |
+|---|---|---|
+| **内容キャッシュ** | `ParsedDocument.KeyGenerator` = `project/path:module:PARAM=value,...` | 同じ内容の二重 parse（diamond / fan-out は 1 回） |
+| **アイテムの current 判定** | `instanceParseVersion`（version + generation の弱参照テーブル） | 変化していないノードの再 parse |
+| **プロジェクト世代** | `TextChangeGeneration` | 依存の出入りで古くなった結果の再利用 |
+
+`IsInstanceParseCurrent` は **2 スタンプ**を見る:
+- `Version` … 宣言ファイル自身のテキスト（`didChange` の version）
+- `Generation` … プロジェクト全体の変更（**依存**の変化を捉える）
+
+---
+
+## 5. 「クリックは必ず parse する」
+
+`HandleReparse` は `force` の有無で分岐せず、**常に**
+`ForceRebuildAsInstance` / `Rebuild` を呼ぶ（＝ selection stamp をバイパス）。
+
+理由: stamp は「テキストが同じ」と「世代が同じ」しか見ない。それ以外の理由で
+結果が古い場合に**クリックしても直せない**。ユーザーから見ると
+「クリックしたのに何も起きない」であり、壊れた木と区別がつかない。
+
+コストは**内容キャッシュが吸収する** — 「常に parse」は「常に高コスト」ではない。
+
+---
+
+## 6. 既知の制約
+
+| # | 制約 | 内容 |
+|---|---|---|
+| C1 | `_hierarchyUpdateSemaphore` | 列挙が**プロセス全体**で 1 本のロックを取る。parse はその内側なので実質直列 |
+| C2 | `_buildLock` との順序 | 列挙は semaphore → `_buildLock`、parser は `_buildLock` → semaphore。**ABBA になるため `FindInstanceItem` は no-lock 経路を使う**（修正済み・構造テストで固定） |
+| C3 | `RegisterNameSpace` | `ReaderWriterLockSlim`。並列 parse の実効並度はここで頭打ち |
+| C4 | `_buildingFile` | 他ファイル build 中の名前解決は部分結果を返す。並列下では偽の未解決として上方向へ流れる |
+| C5 | サイクル | `a→b→a` にはトポロジカル順が無い。パスベース循環ガードで停止 |
+
+---
+
+## 7. 改善案（未実装・検討中）
+
+現行の上方向フェーズは**順序を制御していない**ため、最悪 4 パス必要になる。
+以下の方式で**上界を 2N に下げられる**見込み（N = unfound を持つファイル数）。
+
+### 7.1 下方向: 並列 queue + デデュップ
+
+```
+completeIds = ConcurrentDictionary<Key, bool>   // スレッドフリーな「投入済み」
+
+Enqueue(task) {
+    if (completeIds.TryAdd(task.Key, true)) workQueue.Enqueue(task);
+}
+```
+
+- **キーは `KeyGenerator`**（`file.Id` ではない）。override 違いが潰れるため
+- 既に投入済みなら**再投入しない**（diamond / fan-out が 1 回で済む）
+- 既存の 3 箇所（内容キャッシュ・循環ガード・`IsInstanceParseCurrent`）と
+  **同じ同一性**を共有する
+
+### 7.2 上方向: 逐次 + LIFO（深い順）
+
+```
+reparseTargets = ConcurrentStack<Key>   // 下方向で push（親→子の順に積む）
+while (reparseTargets.Count > 0) {
+    key = reparseTargets.TryPop();      // 子（深い方）から先に出る
+    parse(key);                         // 並列化しない
+}
+```
+
+- **LIFO が逆トポロジカル順に近づく**（親は子より先に push されるため）
+- 逐次にすることで、下方向の並列と**同じファイルを同時に parse しない**
+- 上方向のトリガは **`ReparseRequested` のみ**。
+  `ErrorCount != 0` を使うと**静的な未解決で永久カスケード**する（実測記録あり）
+
+### 7.3 残る例外（1 パスで終わらない場合）
+
+- **`generate if` で新ノードが出現**: 下方向フェーズの完了条件を
+  「queue が空」にすれば同一フェーズ内で処理される
+- **サイクル**: 深さ順が定義できないため、サイクル成員のみ fixpoint に落とす
+
+### 7.4 推奨する着手順
+
+リスクの低い順に:
+
+1. **上方向を深さ降順に**（semaphore もデデュップも触らない）
+2. **`completeIds` によるデデュップを追加**（`KeyGenerator` キー）
+3. **下方向の並列化**（`_hierarchyUpdateSemaphore` から parse を外す。
+   C2 の再発防止テストが前提）
+
+---
+
+## 8. この構造を固定しているテスト
+
+| テスト | 何を固定しているか |
+|---|---|
+| `WebviewScriptTests.HierarchyClient_SendsTheClickAndKeepsNoParseState` | クライアントが parse 状態を持たないこと |
+| `ReparseDecisionTests` | サーバが parse 判断を持つこと・クリックは必ず parse すること |
+| `ClickAlwaysParsesTests` | クリックで parse され、current なアイテムが降下を止めないこと |
+| `HierarchyWalkDecisionTests` | 内容キャッシュは全パスで効く・skip しても降下すること |
+| `HierarchyLockOrderTests` | semaphore と `_buildLock` の順序（ABBA の再発防止） |
+| `HierarchyPushTests` | 背景 parse の結果が push でクライアントに届くこと |
+| `ProgressiveWorkspacePublishTests` | 初期読み込み中に階層が段階的に出ること |
+| `SimulationSetupWhileWalkingTests` | 背景 walk 中でも Simulation Setup が返ること |
