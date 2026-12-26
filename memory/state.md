@@ -1,6 +1,27 @@
 # 現在の状態
 
-- 最終更新: **6 件中 2 件を修正**（4 件は既に実装済みと確認）。
+- 最終更新: **クリックは必ず parse するように変更**（1 件完了）。
+  **要件**: ノードクリック時は**必ず** parse して walk する。walk は
+  **要求された階層を parse** する。**parse する/しないに関わらず下層探索は続ける**。
+  **変更点は 2 つだけ**:
+  1. **`HandleReparse`**: `force` の有無で分岐するのをやめ、
+     **常に `ForceRebuildAsInstance` / `Rebuild`**（＝ selection stamp を
+     バイパス）を呼ぶ。`force` は**受理して無視**（古いクライアントが送っても
+     エラーにしない）。**編集が届かない種類の変化を stamp は見られない**ので、
+     「クリックしたのに何も起きない」は壊れた木と区別できない、というのが理由。
+     **コストは内容キャッシュが吸収**する（同じ `KeyGenerator` なら lookup だけ）。
+  2. **`MaterializeHierarchyLevel`**: 要求されたノードに
+     `RequestReparse()` を立ててから子を列挙。これで `ParseInstanceItem` が
+     **stamp を無視してそのノードを parse** する（既存フラグの再利用なので
+     parse 経路に特別扱いを足していない）。
+  **変えていないこと**: 下層は従来どおり**アイテム単位の判断**（current なら
+  parse しない）だが、**探索は必ず続く**（`ParseInstanceItem` は return する
+  だけで子へ進む）。ファイル単位のスキップは前回撤去済み。
+  テスト **742 件合格**（2 回連続）、`dotnet build` 0 エラー。
+  `ReparseDecisionTests` の「同じノードの連続クリックは parse しない」を
+  **「毎回 parse する」に反転**。`ClickAlwaysParsesTests` を追加。
+  詳細は下の「クリックは必ず parse する (確定)」。
+- 直前: **6 件中 2 件を修正**（4 件は既に実装済みと確認）。
   - **① HierarchyParse の `KeyGenerator` ガード** — **実装済み**（`ParseInstanceNode`
     が全パスで照合。All Items でも有効）。
   - **② SimulationSetup の深さ上限 → `WasTruncated`** — **実装済み**
@@ -1984,6 +2005,38 @@
   - `await revealAndReparse(` の呼び出しが **2 箇所以上**あること
   - その先が `reparseAndRefresh` であること
   - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
+
+### クリックは必ず parse する (確定)
+
+- **要件**: ノードクリック時は**必ず parse して walk**。walk は**要求された階層を
+  parse**。**parse する/しないに関わらず下層探索は続ける**。
+- **以前の設計と、なぜ変えたか**: クリックの重複を **selection stamp**
+  （`IsSelectionApplied` = selection + version + generation）で判定して
+  skip していた。stamp は**「テキストが同じ」と「プロジェクト世代が同じ」しか
+  見ない**ので、それ以外の理由で結果が古い場合に**クリックしても直せない**。
+  ユーザーから見ると「クリックしたのに何も起きない」であり、**壊れた木と
+  区別がつかない**。ユーザーが明示的に指した 1 ノードなので、**必ず parse する**。
+- **コストは内容キャッシュが吸収する**: `ParseInstanceNode` は
+  `ParsedDocument.KeyGenerator`（file + module + overrides）で照合するので、
+  **内容が同じなら parse せず lookup で返る**。「常に parse」は
+  「常に高コスト」ではない。
+- **実装は 2 箇所だけ**:
+  - `HandleReparse`: `force` 分岐を削除し、**常に** `ForceRebuildAsInstance`
+    （＝ `RebuildAsInstance(..., force: true)`）/ `Rebuild`。`force` は
+    **受理して無視**（後方互換）。
+  - `MaterializeHierarchyLevel`: 鎖を辿って到達した**要求ノード**に
+    `RequestReparse()` を立てる。`ParseInstanceItem` は
+    `if (!instance.ReparseRequested && IsInstanceParseCurrent(...)) return;`
+    なので、**フラグを立てるだけで stamp をバイパス**できる。parse 経路に
+    特別扱いを足さないのが要点。
+- **下層は変えない**: アイテム単位の判断（current なら parse しない）は維持。
+  ただし **`return` するだけで子へは進む**ので、探索は必ず続く。
+  ファイル単位のスキップは前回撤去済み（`WalkFileToLeaves` は常に歩く）。
+- **テスト**:
+  - `ReparseDecisionTests.EveryClickOnTheSameNode_Parses`（旧
+    `..._DoNotParseAgain` を**反転**。`InstanceParseCount` が増えることを固定）
+  - `ClickAlwaysParsesTests`（3 件）: 2 回歩いても visit する／要求ノードは
+    `RequestReparse` でマークされる／current なアイテムが降下を止めない
 
 ### prune は open ロックの中で行う (確定)
 

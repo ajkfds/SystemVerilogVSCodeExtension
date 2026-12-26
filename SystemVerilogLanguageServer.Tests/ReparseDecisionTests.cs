@@ -83,10 +83,11 @@ public class ReparseDecisionTests : IDisposable
     /// <summary>
     /// The reported case: one click reached the re-parse three times (selection,
     /// expand, command) and the redraw moved the selection back onto the same
-    /// node. All of those are now answered without parsing.
+    /// node. Each of those parses, so the level the user is looking at is
+    /// always re-read from the current text.
     /// </summary>
     [Fact]
-    public void RepeatedClicksOnTheSameNode_DoNotParseAgain()
+    public void EveryClickOnTheSameNode_Parses()
     {
         Write("leaf.sv", "module leaf; endmodule\n");
         Write("top.sv", "module top;\n  leaf u_leaf();\nendmodule\n");
@@ -115,7 +116,13 @@ public class ReparseDecisionTests : IDisposable
             Assert.Equal(key, ParseKeyOf(again));
             Assert.True(again.GetProperty("instance").GetBoolean());
         }
-        Assert.Equal(parsesAfterFirst, InstanceParses(handler, leafUri));
+        // <b>Every click parses.</b> The user pointed at the node and asked to
+        // look at it, so the document is re-parsed as that node each time. What
+        // keeps this affordable is the CONTENT cache inside the parse: the
+        // repeat costs a lookup when nothing changed, not a second parse of
+        // identical text - so the key is the same, and the answer is the same.
+        Assert.True(InstanceParses(handler, leafUri) > parsesAfterFirst,
+            "a click must parse, even when the previous result still looked current");
     }
 
     /// <summary>
