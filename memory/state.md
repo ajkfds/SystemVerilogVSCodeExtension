@@ -1,6 +1,27 @@
 # 現在の状態
 
-- 最終更新: **initialize 直後の RTL Hierarchy を段階的に出すようにした**（1 件完了）。
+- 最終更新: **SimulationSetup が返らない — ロック順序の逆転（ABBA）だった**（1 件完了）。
+  **症状**: Simulation Setup を実行すると、そのまま結果が返ってこないことがある。
+  **原因**: 2 つのロックの**取得順が逆**になっていた。
+  - `_hierarchyUpdateSemaphore`（**プロセス全体**、階層の列挙が取る）
+  - `_buildLock`（**ファイル単位**、シンボル再構築中に保持）
+  ```
+  listing : semaphore -> ParseInstanceItem -> _buildLock
+  parser  : _buildLock -> FindInstanceItem  -> semaphore   ← 循環
+  ```
+  列挙は semaphore を取ってから**インスタンスを parse する**ので `_buildLock` に
+  入る。逆に parser は `_buildLock` を持ったまま `FindInstanceItem` で
+  **列挙経路**（semaphore）に入っていた。Simulation Setup の行は
+  **要求スレッドで設計全体を歩く**ので、**待たされる側**になる。
+  **修正**: `FindInstanceItem` が `GetTreeNodeChildrenNoLock`（semaphore を
+  取らない同じ builder）を使う。**このスレッドは既に `_buildLock` を
+  持っている**ので、他のスレッドがシンボル表を再構築することはなく、安全。
+  semaphore は「**同時**列挙の直列化」のためのもので、このスレッドに同時列挙は無い。
+  `GetTreeNodeChildren` はロックを保持したまま、本体は `BuildChildrenCore`
+  に切り出して `takeLock` で分岐（2 経路が実装で乖離しない）。
+  テスト **747 件合格**（2 回連続）、`dotnet build` 0 エラー。
+  詳細は下の「階層ロックと build ロックの順序 (確定)」。
+- 直前: **initialize 直後の RTL Hierarchy を段階的に出すようにした**（1 件完了）。
   **症状**: initialize 後、RTL Hierarchy が表示されるまで**長い時間が空**。
   **原因**: `ScanWorkspaceFiles` が**全ファイルを登録し終えてから**
   `PushHierarchyInvalidated("workspaceScanned")` を 1 回だけ push していた。
@@ -2023,6 +2044,38 @@
   - `await revealAndReparse(` の呼び出しが **2 箇所以上**あること
   - その先が `reparseAndRefresh` であること
   - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
+
+### 階層ロックと build ロックの順序 (確定)
+
+- **症状**: Simulation Setup を実行すると**結果が返ってこない**ことがある。
+- **原因**: **ABBA デッドロック**。2 つのロックがある:
+  - `_hierarchyUpdateSemaphore` … **プロセス全体**。階層の列挙
+    (`GetTreeNodeChildren`) が取る。
+  - `_buildLock` … **ファイル単位**。シンボル再構築中に保持。
+  ```
+  listing : semaphore -> ParseInstanceItem -> EnsureBuiltForResolve -> _buildLock
+  parser  : _buildLock -> BuildSymbols -> FindInstanceItem -> semaphore
+  ```
+  列挙は semaphore を持ったまま**インスタンスを parse**するので `_buildLock` に入る。
+  parser は `_buildLock` を持ったまま `FindInstanceItem` で**列挙経路**に入っていた。
+  Simulation Setup の行は**要求スレッドで設計全体を歩く**ため、**待たされる側**に
+  なる（これが「実行したまま返らない」）。
+- **修正**: `FindInstanceItem` は `GetTreeNodeChildrenNoLock` を使う
+  （**semaphore を取らない同じ builder**）。安全な理由は列挙経路に無い性質:
+  **このスレッドが既に `_buildLock` を持っている**ので、他のスレッドが
+  シンボル表を再構築していることはない。semaphore は**同時列挙の直列化**の
+  ためのもので、このスレッドに同時列挙は存在しない。
+- `GetTreeNodeChildren` はロックを保持したまま、本体を `BuildChildrenCore` に
+  切り出して `takeLock` で分岐。**2 経路が実装で乖離しない**ようにするため。
+- **テストの教訓**: デッドロックは**公開経路では再現しにくい**（2 スレッドが
+  同時に第 1 クリティカルセクションに居る必要がある）。`HierarchyLockOrderTests`
+  は両方の順序を**意図的に**ぶつけ（行と列挙を並走、繰り返し）、加えて
+  **構造**を固定する（`FindInstanceItem` が no-lock 経路を使い、locked 経路を
+  呼ばない）。**修正を戻すと構造テストが落ちる**ことを確認済み。
+- **注意**: 一度「既存の子を読むだけ」（`GetExistingChildren`）にしたら、
+  `InstanceClick_RegistersInstanceParsedDocuments` が落ちた。
+  parser は**ビルドされた子**を必要とする（インスタンスの parse 結果が要る）ので、
+  **読むだけでは足りない**。builder を走らせたうえでロックを外すのが正解。
 
 ### workspace は読みながら push する (確定)
 
