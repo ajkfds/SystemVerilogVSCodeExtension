@@ -1,6 +1,24 @@
 # 現在の状態
 
-- 最終更新: **クリックは必ず parse するように変更**（1 件完了）。
+- 最終更新: **initialize 直後の RTL Hierarchy を段階的に出すようにした**（1 件完了）。
+  **症状**: initialize 後、RTL Hierarchy が表示されるまで**長い時間が空**。
+  **原因**: `ScanWorkspaceFiles` が**全ファイルを登録し終えてから**
+  `PushHierarchyInvalidated("workspaceScanned")` を 1 回だけ push していた。
+  大きな workspace では**最後の瞬間まで何も出ない**。続く index pass も
+  同じ理由で見えなかった。
+  **修正**: **走査中と index 中に段階的に push** する。
+  - 走査: `ScanPushBatchSize`（25 ファイル）ごとに
+    `PushHierarchyInvalidated("workspaceScanning")` + `PushWorkspaceState()`。
+  - index: `RunPerFile` に `onProgress` コールバックを追加し、同じ境界で push。
+  **バッチにする理由**: 木は**ディレクトリ一覧から**描かれるので、push のたびに
+  クライアントは**展開済みフォルダを取り直す**。1 ファイル 1 push は要求を
+  溢れさせる。25 件なら**要求数は workspace の規模に比例**し、ファイル数には
+  比例しない。
+  `RunPerFile` は **static のまま**（`IndexFilesForTest` が約 40 箇所から
+  static で呼ばれているので、インスタンス化しない）。
+  テスト **744 件合格**（2 回連続）、`dotnet build` 0 エラー。
+  詳細は下の「workspace は読みながら push する (確定)」。
+- 直前: **クリックは必ず parse するように変更**（1 件完了）。
   **要件**: ノードクリック時は**必ず** parse して walk する。walk は
   **要求された階層を parse** する。**parse する/しないに関わらず下層探索は続ける**。
   **変更点は 2 つだけ**:
@@ -2005,6 +2023,30 @@
   - `await revealAndReparse(` の呼び出しが **2 箇所以上**あること
   - その先が `reparseAndRefresh` であること
   - **`onDidExpandElement` を外すと落ちる**ことを確認済み。
+
+### workspace は読みながら push する (確定)
+
+- **症状**: initialize 直後、RTL Hierarchy が**長い時間 空のまま**。
+- **原因**: `ScanWorkspaceFiles` が**全ファイルを登録してから**
+  `PushHierarchyInvalidated("workspaceScanned")` を **1 回だけ**呼んでいた。
+  大きな checkout では**走査が終わるまで木が出ない**。index pass も同じで、
+  走り終えるまで何も変わらないように見えた。
+- **修正**: **2 段階とも走りながら push** する。
+  - 走査: `ScanPushBatchSize`（25 件）ごとに
+    `PushHierarchyInvalidated("workspaceScanning")` + `PushWorkspaceState()`。
+  - index: `RunPerFile(..., onProgress)` を追加。`Interlocked.Increment` で
+    完了数を数え、同じ境界で `PushHierarchyInvalidated("workspaceIndexing")`。
+- **なぜバッチか**: 木は**ディレクトリ一覧**から描かれるので、push 1 回ごとに
+  クライアントは**展開済みフォルダを再取得**する。1 ファイル 1 push だと要求が
+  溢れる。25 件なら**要求数は workspace の規模に比例**（ファイル数 × 深さに
+  比例しない）。
+- **`RunPerFile` は static のまま**: `IndexFilesForTest` が**約 40 箇所**から
+  static で呼ばれている。インスタンスメソッドにすると全部壊れる（実際に一度
+  壊して戻した）。進捗は**コールバックで渡す**。
+- **テスト**: `ProgressiveWorkspacePublishTests`
+  - 200 ファイルの workspace で `rtl/hierarchyInvalidated` が **2 回より多い**
+    （修正前は実測 **2**。修正を戻すと落ちることを確認済み）。
+  - 準備中でも `rtl/hierarchy` が答え、後から**減らない**。
 
 ### クリックは必ず parse する (確定)
 
