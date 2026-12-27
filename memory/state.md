@@ -1,6 +1,31 @@
 # 現在の状態
 
-- 最終更新: **Simulation Setup のファイルリストが再び表示される**（1 件完了）。
+- 最終更新: **typedef は unresolved に出さない**（1 件完了）。
+  **症状**: RTL Hierarchy 右クリック → Simulation → Simulation Setup (files) の
+  `unresolved` に **typedef した type 名**が出る（例: `top.sv:payload_t`）。
+  **原因**: `SimulationSetup.AppendClassInstance` が
+  `UserDefinedVariable.DataType is UserDefinedType` を**クラス参照と同じ扱い**にし、
+  `UserDefinedType.Typedef.Name`（＝**別名**）を `UnitNameSpace` で引いていた。
+  `UnitNameSpace` は**コンパイル単位スコープの宣言しか持たない**ので、
+  モジュール内の typedef は**必ず**見つからず、その失敗が
+  `AddUnfoundModule`（＝unresolved）として報告されていた。
+  さらに **struct / enum / vector の typedef は別のコンパイル単位を指さない**ので、
+  そもそも集める対象も報告する対象も無い。
+  **修正**: **typedef は別名であってコンパイル単位ではない**。
+  `AppendTypedefTarget` で**別名の先の型**まで辿る:
+  - 先が `Class` / `InterfaceClass` → その**クラス自身の名前**で `AppendClass`
+    （別名で引くとまた見つからない。実測で `top.sv:c_alias_t` が残った）。
+  - 先が別の typedef → 辿る（`visited` で循環を止める）。
+  - それ以外（struct / enum / vector）→ **何も足さず、何も報告しない**。
+  **報告しないことが正しい**理由: typedef はパーサが宣言を見て作ったものなので
+  必ず解決しており、「未解決の名前」にはなり得ない。
+  テスト `SimulationSetupTypedefTests`（6 件）:
+  module 内 struct / vector / 連鎖 typedef が unresolved に出ない、
+  **クラス型の変数はクラスファイルを集める**、
+  **クラスを typedef した場合もクラスファイルを集める**、
+  **本当に無いモジュールは今も報告する**（修正が報告自体を殺していないこと）。
+  **765 件合格**、`dotnet build` 0 エラー。
+- 直前: **Simulation Setup のファイルリストが再び表示される**（1 件完了）。
   **症状**: RTL Hierarchy 右クリック → Simulation → Simulation Setup (files) で
   **ファイルリストが表示されなくなった**。
   **原因**: 直前のコミット `3a57f7d` が Parse All Items の「テキストタブが開く」を
@@ -2554,6 +2579,50 @@
 - テスト **718 件合格**、`dotnet build` 0 エラー。
   `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances` は
   **変更を退避した状態でも落ちる**既存フレーキー（単独実行では合格）。
+
+### typedef は unresolved に出さない (確定)
+
+- **症状**: Simulation Setup (files) の `unresolved` に **typedef した type 名**が出る。
+  実測（`SimulationSetupTypedefTests` を直す前に走らせた出力）:
+  ```
+  module top;
+    typedef struct packed { logic a; } payload_t;
+    payload_t payload;
+  endmodule
+  ```
+  → `unresolved: ["top.sv:payload_t"]`。`typedef logic [7:0] byte_t;` も
+  `["top.sv:byte_t"]`、`typedef byte_t word_t;` も `["top.sv:word_t"]`。
+- **原因**: `SimulationSetup.AppendClassInstance` が
+  `UserDefinedVariable.DataType is UserDefinedType` を**クラス参照と同じ枝**で扱い、
+  `UserDefinedType.Typedef.Name`（**別名**）を `UnitNameSpace` に問い合わせていた。
+  - `UnitNameSpace` が持つのは **コンパイル単位スコープの宣言だけ**
+    （`VerilogParser.RegisterRootElements` が root の要素を入れる）。
+    モジュール / インタフェース / クラス**内**の typedef は**決して入らない**。
+  - 見つからない → `AddUnfoundModule` → `unresolved`。
+    つまり**モジュール内 typedef は 100% 誤報**だった。
+  - 加えて struct / enum / vector の typedef は**別のコンパイル単位を指さない**。
+    別名はコンパイル中のファイル内で完結するので、集める対象も報告する対象も無い。
+- **修正**: `AppendTypedefTarget` を新設し、**別名の先の型**まで辿る。
+  | 別名の先 | すること |
+  |---|---|
+  | `Class` / `InterfaceClass` | その**クラス自身の名前**で `AppendClass` |
+  | 別の `UserDefinedType` | 再帰（`visited` で循環を止める） |
+  | それ以外（struct / enum / vector / event） | **何もしない（報告もしない）** |
+- **罠（実測で踏んだ）**: クラスを typedef したとき、`AppendClass` に
+  **別名を渡してはいけない**。`typedef c c_alias_t;` で `c_alias_t` を引くと
+  また `UnitNameSpace` に無いので `top.sv:c_alias_t` が残る。
+  **クラス側の名前**（`c`）を渡す。
+- **「報告しない」が正しい理由**: typedef はパーサが**宣言を見て作った**ものなので
+  必ず解決している。「未解決の名前」には**なり得ない**。
+  報告すべきは**別名の先のクラス**だけで、それは `AppendClass` が担当する。
+- テスト `SimulationSetupTypedefTests`（6 件）:
+  1. module 内 struct typedef → unresolved なし
+  2. module 内 vector typedef → unresolved なし
+  3. 連鎖 typedef → unresolved なし
+  4. **クラス型の変数**はクラスファイルを集める（既存の目的を壊していない）
+  5. **クラスを typedef した変数**もクラスファイルを集める
+  6. **本当に無いモジュール**は今も報告する（報告自体を殺していない）
+  4〜6 が「直しすぎ」を防ぐ向き。**765 件合格**、`dotnet build` 0 エラー。
 
 ### Simulation Setup の unresolved は 2 パス目で消す (確定)
 
