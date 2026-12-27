@@ -166,18 +166,26 @@ WalkAllHierarchiesToLeaves
  └─ 全ファイルを WalkFileToLeaves
  └─ ReparseUnresolved
       for (pass = 0; pass < MaxUnresolvedPasses; pass++)   // 4
-          unfound を持つファイルを Rebuild
-          if (reparseCount == 0) return;                    // 収束
+          unfound を持つファイルを「深い順」に Rebuild
+          if (候補が無い) return;                           // 解決済み
+          if (unfound 総数が減らなかった) return;            // 進展なし = 打ち切り
 ```
 
-**なぜ 1 パスで足りないか**: `UnfoundModules` は parse 時点の名前空間を見る。
-walk は**依存順ではなく walk 順**にファイルを parse するので、
-「先に parse されたファイル」は依存先がまだ登録されておらず unfound を記録する。
-1 パス目で再 parse しても、**その再 parse が別のファイルの依存先**なら波及する。
+**実測（重要）**: 依存チェーンは**上方向 0 パス**で解決する。下方向の walk が
+既に解決しているため — 入れ子のインスタンスは**親の parse 結果から** parse
+されるので、深い方から順に自然と解決する。上方向に仕事があるのは
+**名前がそもそも解決できない**場合だけ。
 
-**なぜ上限が要るか**: 本当に存在しないモジュールを参照している設計では
-unfound が永久に消えない。`reparseCount == 0`（＝何も変わらない）で正常終了し、
-それを超えるものは上限で打ち切る。
+**深い順に並べる理由**: ファイルの依存先は必ず**浅い**（インスタンスは
+ファイル → 宣言ファイルへの向き）。深い順に処理すれば、依存先は既に
+再 parse 済み・登録済みになる。`ComputeDependencyDepths` がインスタンス
+グラフから深さを求め、**循環は 0 を返して再帰を止める**（fixpoint で収束する
+ので近似で足りる）。
+
+**打ち切りは「進展が無い」で判定する**: 以前は「unfound が 0 になったら終了」
+だけだったので、**存在しないモジュール**を参照するファイルは永久に unfound を
+報告し、**上限 4 パスまで同じテキストを parse し続けた**（実測: 1 モジュール
+欠落 = 4 パス）。unfound の**総数が減らなければ**打ち切る。
 
 ---
 
@@ -261,14 +269,20 @@ while (reparseTargets.Count > 0) {
   「queue が空」にすれば同一フェーズ内で処理される
 - **サイクル**: 深さ順が定義できないため、サイクル成員のみ fixpoint に落とす
 
-### 7.4 推奨する着手順
+### 7.4 着手順と状態
 
 リスクの低い順に:
 
-1. **上方向を深さ降順に**（semaphore もデデュップも触らない）
-2. **`completeIds` によるデデュップを追加**（`KeyGenerator` キー）
-3. **下方向の並列化**（`_hierarchyUpdateSemaphore` から parse を外す。
-   C2 の再発防止テストが前提）
+| 段階 | 状態 |
+|---|---|
+| 1. 上方向を深さ降順に | **実装済み**（`ComputeDependencyDepths`） |
+| 2. 進展が無ければ打ち切る | **実装済み**（unfound 総数の比較） |
+| 3. `completeIds` によるデデュップ | **未実装** |
+| 4. 下方向の並列化 | **未実装**（`_hierarchyUpdateSemaphore` から parse を外す。C2 の再発防止テストが前提） |
+
+段階 1〜2 の効果は実測済み: 依存チェーンは**上方向 0 パス**、
+モジュール欠落は**1 パス**（以前はどちらも最大 4 パス）。
+段階 3〜4 は**並列化**が目的で、これはまだ手を付けていない。
 
 ---
 
@@ -284,3 +298,5 @@ while (reparseTargets.Count > 0) {
 | `HierarchyPushTests` | 背景 parse の結果が push でクライアントに届くこと |
 | `ProgressiveWorkspacePublishTests` | 初期読み込み中に階層が段階的に出ること |
 | `SimulationSetupWhileWalkingTests` | 背景 walk 中でも Simulation Setup が返ること |
+| `DependencyOrderedReparseTests` | 深さ順の上方向と「進展が無ければ打ち切り」（0 パス / 1 パス） |
+| `DependencyOrderedReparseTests` | 深さ順の上方向と「進展が無ければ打ち切り」（0 パス / 1 パス） |
