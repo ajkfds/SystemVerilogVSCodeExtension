@@ -759,23 +759,57 @@ public class WebviewScriptTests
     }
 
     /// <summary>
-    /// A menu row that answers with text must LOG it, not open a document.
+    /// A menu row that answers with text must SHOW it - read-only, beside the
+    /// working editor, and never as an untitled document in the active column.
     /// </summary>
     /// <remarks>
-    /// The row used to open an untitled editor holding the text, so a row whose
-    /// answer is a summary - Simulation Setup, Parse All Items - replaced the file
-    /// the user was working in with a read-only tab. The text is output, so it
-    /// belongs in the log, next to the per-parse lines the server writes there.
+    /// <para>
+    /// Two designs were tried and both were wrong, in opposite directions:
+    /// </para>
+    /// <list type="number">
+    /// <item><c>openTextDocument({ content })</c> opened an UNTITLED document in
+    /// the active column, so "Simulation Setup (files)" replaced the file the
+    /// user was working in with a read-only tab;</item>
+    /// <item>logging the answer to the client's OutputChannel HID it - nobody
+    /// opens that channel on purpose, so the row looked like it did nothing at
+    /// all (the reported "the file list is not shown any more").</item>
+    /// </list>
+    /// <para>
+    /// The answer to a row IS the row, so it has to be readable. It is served by
+    /// a content provider under its own scheme (read-only, because VS Code has no
+    /// write path for a non-file scheme) and shown as a PREVIEW editor BESIDE the
+    /// working one, so it neither replaces that file nor piles up tabs.
+    /// </para>
     /// </remarks>
     [Fact]
-    public void Hierarchy_LogsAMenuRowsText_InsteadOfOpeningADocument()
+    public void Hierarchy_ShowsAMenuRowsTextInAReadOnlyDocumentBesideTheEditor()
     {
         string text = StripComments(ReadScript("hierarchy.js"));
 
-        // No untitled document is created from a row's answer.
+        // Not an untitled document in the active column (the "my file was
+        // replaced" bug): the text is served by a content provider instead.
         Assert.DoesNotContain("openTextDocument({", text);
-        // ... and the answer is logged.
+        Assert.Contains("registerTextDocumentContentProvider", text);
+
+        // The answer is still logged (it belongs next to the requests that
+        // produced it) ...
         Assert.Contains("provider.log((result.title", text);
+
+        // ... and it is SHOWN, which is what the row exists for.
+        Assert.Contains("await showResultText(result.title, result.text)", text);
+
+        // Shown BESIDE and as a PREVIEW: beside keeps the working file visible,
+        // preview keeps repeated invocations from piling up tabs.
+        int helper = text.IndexOf("async function showResultText", StringComparison.Ordinal);
+        Assert.True(helper >= 0, "showResultText must exist");
+        string helperBody = text.Substring(helper,
+            text.IndexOf("class HierarchyProvider", helper, StringComparison.Ordinal) - helper);
+        Assert.Contains("preview: true", helperBody);
+        Assert.Contains("ViewColumn.Beside", helperBody);
+
+        // The provider has to be registered, or every result document renders
+        // empty and the row silently shows nothing again.
+        Assert.Contains("registerResultDocumentProvider(context)", text);
     }
 
     /// <summary>

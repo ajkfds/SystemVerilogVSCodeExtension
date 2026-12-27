@@ -1,6 +1,27 @@
 # 現在の状態
 
-- 最終更新: **Parse All Items の結果は Parse Log へ、ファイルは開かない**（1 件完了）。
+- 最終更新: **Simulation Setup のファイルリストが再び表示される**（1 件完了）。
+  **症状**: RTL Hierarchy 右クリック → Simulation → Simulation Setup (files) で
+  **ファイルリストが表示されなくなった**。
+  **原因**: 直前のコミット `3a57f7d` が Parse All Items の「テキストタブが開く」を
+  直したとき、`result.text` の分岐を**ログ出力だけに置き換えた**。その分岐は
+  **Simulation Setup と共用**だったので、この行の答えも OutputChannel に
+  流れるだけになり、**誰も開かない場所に消えた**（＝何も起きない）。
+  出力チャンネルは開かない限り見えないので「行が無反応」に見える。
+  **修正**: **行のテキストは表示する**。ただし
+  - **untitled をアクティブ列に開かない**（元の「作業中ファイルが置き換わる」バグ）。
+  - `TextDocumentContentProvider`（`systemverilog-result`）で**読み取り専用**
+    ドキュメントとして提供し、**`ViewColumn.Beside` + `preview: true`** で開く。
+    beside なので作業中ファイルは残り、preview なのでタブが溜まらない。
+  - ログ行は残す（要求と結果を並べて読める）。
+  テスト: `WebviewScriptTests.Hierarchy_ShowsAMenuRowsTextInAReadOnlyDocumentBesideTheEditor`
+  が「untitled を開かない / provider を登録する / beside + preview / ログも残す」を固定。
+  **759 件合格**（2 回連続）、`dotnet build` 0 エラー。
+  1 回目の全体実行で `FanOutDescentTests.DifferentOverrides_AreNotMerged` と
+  `ExpandBeforeBackgroundParseFinishes_ShowsInstances` が落ちたが、どちらも
+  **JS とテストとドキュメントしか触っていない今回の変更とは無関係**で、
+  単独実行および次の全体実行では合格（既知の並列実行フレーキー）。
+- 直前: **Parse All Items の結果は Parse Log へ、ファイルは開かない**（1 件完了）。
   **症状**: Parse All Items を実行すると、**結果を表示するためのテキストタブが開き**、
   作業中のファイルが置き換わっていた。
   **原因**: 行が複数行テキストを返し、クライアントが
@@ -2380,6 +2401,39 @@
   - `InstanceParseCacheTests` / `ReparseRequestTests`: 「All Items は parse 回数が
     増える」から「**visit はするが parse 回数は増えない**」に反転。
 
+### 行のテキストは「読める場所」に出す (確定 — 上の Parse All Items の修正を訂正)
+
+- **症状**: RTL Hierarchy 右クリック → Simulation → **Simulation Setup (files)**
+  でファイルリストが**表示されなくなった**。
+- **原因**: 上の「Parse All Items の結果はログへ」で `hierarchy.js` の
+  `result.text` 分岐を **`provider.log(...)` だけ**にした。この分岐は
+  **Simulation Setup と共用**なので、こちらまで
+  **OutputChannel に書くだけ**になった。OutputChannel は**開かないと見えない**ので、
+  行は「何も起きない」ように見えた。
+  **教訓**: 「ログに出す」は「表示する」ではない。**共用の分岐を片方の都合で
+  握りつぶすと、もう片方が無反応になる**。
+- **2 つの誤案（両方とも実際に踏んだ）**:
+  1. `openTextDocument({ content })` … **untitled をアクティブ列に開く**ので、
+     作業中のファイルが**置き換わる**（元のバグ）。
+  2. `provider.log(...)` だけ … **見えない**ので行が無反応（今回のバグ）。
+- **正解**: **読み取り専用ドキュメントを「隣」に出す**。
+  - `TextDocumentContentProvider`（scheme `systemverilog-result`）で提供する。
+    VS Code は非 file scheme に書き込み経路を持たないので、**自然に読み取り専用**。
+  - `showTextDocument(doc, { preview: true, viewColumn: ViewColumn.Beside })`。
+    **beside** で作業中ファイルが残り、**preview** でタブが溜まらない。
+  - 行ラベルから 1 ドキュメント（`/Simulation_Setup__files_`）なので、
+    **同じ行を再度実行すると前の答えを置き換える**。
+  - **ログ行も残す**（要求と結果を並べて読める）。
+  - provider の登録は `registerHierarchy` の中（階層の唯一の入口なので、
+    行が動けるときだけ provider が存在する）。登録しないと**全結果が空文字**に
+    なり、また無反応に戻る。
+- テスト: `WebviewScriptTests.Hierarchy_ShowsAMenuRowsTextInAReadOnlyDocumentBesideTheEditor`
+  - `openTextDocument({` を含まない（untitled の再来を禁止）
+  - `registerTextDocumentContentProvider` を含む
+  - `await showResultText(result.title, result.text)` を含む（**表示**している）
+  - helper 本体に `preview: true` と `ViewColumn.Beside` がある
+  - `registerResultDocumentProvider(context)` で登録している
+
 ### Parse All Items の結果はログへ (確定)
 
 - **症状**: Parse All Items を実行すると**テキストタブが開き**、作業中のファイルが
@@ -2391,6 +2445,10 @@
   - サーバは `Global.AppendLog` に要約を書く。行は**テキストを返さない**。
   - クライアントは `result.text` を**ログに出すだけ**。この分岐は
     **Simulation Setup 用に残す**ので、同じ問題が別の行から戻らない。
+    > **⚠ この判断は誤りだった（訂正済み）。** 「ログに出す」は「表示する」では
+    > ないので、**Simulation Setup のリストが消えた**。
+    > 正しくは**読み取り専用ドキュメントを beside に出す**。
+    > 上の「行のテキストは『読める場所』に出す (確定)」を見ること。
   - `NavigateNodeMenuBuilder` は、フックの**戻り値ではなく有無**で
     「このホストは re-parse できない」を判断する（**呼ぶこと自体が仕事**）。
 - **テストの教訓（2 回踏んだ）**:
