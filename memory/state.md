@@ -1,6 +1,24 @@
 # 現在の状態
 
-- 最終更新: **Parse All Items が実際に再 parse するようにした**（1 件完了）。
+- 最終更新: **Parse All Items の結果は Parse Log へ、ファイルは開かない**（1 件完了）。
+  **症状**: Parse All Items を実行すると、**結果を表示するためのテキストタブが開き**、
+  作業中のファイルが置き換わっていた。
+  **原因**: 行が複数行テキストを返し、クライアントが
+  `openTextDocument({ content: result.text })` で**untitled ドキュメントを開いて**いた。
+  **修正（両側）**:
+  - サーバ: 結果を **`Global.AppendLog`（Parse Log）** に書く
+    （instance 数 / visit file 数 / CANCELLED / TRUNCATED / unresolved 数）。
+    行は**テキストを返さない**（`null`）ので、クライアントが開くものが無い。
+  - クライアント: `result.text` を**開かずログに出す**。
+    この分岐は**他の行（Simulation Setup）用に残す**ので、同じ問題が別の行から
+    戻ってこない。
+  - `NavigateNodeMenuBuilder`: フックの戻り値を `result.Text` に入れ、
+    **空文字を「このホストは re-parse できない」メッセージに変換**していた。
+    → フックが**無いときだけ**メッセージ、あるときは**副作用のために呼ぶ**
+    （呼ぶこと自体が仕事）。
+  テスト **759 件中 758 件合格**（失敗 1 件は既知のフレーキー 2 種が交互に出る）。
+  詳細は下の「Parse All Items の結果はログへ (確定)」。
+- 直前: **Parse All Items が実際に再 parse するようにした**（1 件完了）。
   **症状**: メニューの Parse All Items を選んでも **Parse Log に何も出ない**。
   **原因**: `ParseInstanceItem` の先頭の
   `if (!instance.ReparseRequested && IsInstanceParseCurrent(...)) return;` が
@@ -2361,6 +2379,28 @@
     `WalksOnDifferentKeys_DoNotCancelEachOther` に置き換え。
   - `InstanceParseCacheTests` / `ReparseRequestTests`: 「All Items は parse 回数が
     増える」から「**visit はするが parse 回数は増えない**」に反転。
+
+### Parse All Items の結果はログへ (確定)
+
+- **症状**: Parse All Items を実行すると**テキストタブが開き**、作業中のファイルが
+  置き換わる。
+- **原因**: 行が複数行テキストを返し、クライアントが
+  `openTextDocument({ content: result.text })` で **untitled を開いて**いた。
+  「結果はドキュメントで見せる」という `hierarchy.js` の初期設計が残っていた。
+- **修正**: **結果は OUTPUT** として扱う。
+  - サーバは `Global.AppendLog` に要約を書く。行は**テキストを返さない**。
+  - クライアントは `result.text` を**ログに出すだけ**。この分岐は
+    **Simulation Setup 用に残す**ので、同じ問題が別の行から戻らない。
+  - `NavigateNodeMenuBuilder` は、フックの**戻り値ではなく有無**で
+    「このホストは re-parse できない」を判断する（**呼ぶこと自体が仕事**）。
+- **テストの教訓（2 回踏んだ）**:
+  1. `Global` のログキューは**プロセス全体**。あるテストが `Enabled = true` に
+     したり `Drain` したりすると**並走する他のテストの観測を壊す**
+     （実測: `ParseLogLineTests` が「walk が何も書かなかった」で落ちた）。
+     → ログ内容は**構造**（ソースに `Global.AppendLog(` と
+     `"Parse All Items: "` があること）で固定する。
+  2. 新しいテストが既存のフレーキーを誘発していないかは**全体実行で確認**する
+     （単独実行だけで判断しない）。
 
 ### parse するかはサーバが決める (確定)
 
