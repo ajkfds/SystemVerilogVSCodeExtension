@@ -1,6 +1,40 @@
 # 現在の状態
 
-- 最終更新: **typedef は unresolved に出さない**（1 件完了）。
+- 最終更新: **Connection Check の行クリックを階層ノードのクリックと同じ挙動にした**（1 件完了）。
+  **要件（4 つ）**: ① 新 tab を開かず**階層ノードのクリックと同じ**にする
+  ② `minimalFileOpen` で**単一ファイル**に ③ **RtlHierarchy 上でも選択状態**に
+  ④ テキストを開いても**フォーカスはフォームに残す** ⑤ **行の色をコードと同じに**。
+  **修正**:
+  - **`systemverilogLsp.openAt` コマンドを新設**（`hierarchy.js`）。フォームは
+    `showTextDocument` を**やめて**これを呼ぶ。`openAt` は既に
+    minimal open / caret 復元 / 再 parse を持つので、**開く経路を 2 本にしない**。
+    → ①② と ④ の前提が同時に満たされる。
+  - **③** は既存の `selectHierarchyNode`（`view.reveal(..., {select:true, expand:true})`）
+    が担う。フォームは変更なし。
+  - **④**: アクション実行**後**に `panel.reveal(panel.viewColumn, false)`。
+    `closePanel` で閉じる行は **return** してから抜ける（破棄済み panel を reveal しない）。
+    「エディタを開くとフォーカスが移る」ので、**後**に戻すのが要点。
+  - **⑤**: `UiSelectionForm.RichRow`（`Func<UiSelectionRow, UiNode?>`）を新設。
+    `RenderRow`（string）では**色の切れ目を運べない**ため、色は run の列で送る。
+    `ConnectionCheckForm.BuildRichRow` が 4 つの run（kind / access / path /
+    file:line / signal）を組み、**色はパーサの決定をそのまま使う**:
+    keyword / identifier / comment、signal は `ColorAt` で
+    **その位置の colour span** から取る（テキストから推測しない）。
+    `SignalTone` を `ConnectionCheckEndpoint` に追加。
+    `RenderRow` は**残す**（色を描けないホスト用）。両者が**同じ語順**になるよう
+    同じ 4 片から組む。
+  テスト:
+  - `UiProtocolTests.Open_ConnectionCheckForm_SendsTheRowsAsColoredRuns`
+    （wire に tone / keyword / comment / noWrap が出ること）
+  - `WebviewScriptTests.Form_OpensPlacesThroughTheHierarchyAndKeepsItsFocus`
+    （`openAt` コマンド経由・`showTextDocument` を含まない・reveal が
+    アクションより後・close より後）
+  **767 件中 766 件合格**（失敗 1 件は既知の `ExpandBeforeBackgroundParseFinishes`
+  フレーキー。**修正を戻して全体実行**でも再現することを確認済み）、`dotnet build` 0 エラー。
+  **注意**: `ConnectionCheckTests.cs` は `PluginVerilogAvailable != true` の
+  チェックアウトでは **`<Compile Remove>` で除外**される。ここで追加したテストは
+  **実行されない**ので、実効のあるテストは `UiProtocolTests` 側に置いた。
+- 直前: **typedef は unresolved に出さない**（1 件完了）。
   **症状**: RTL Hierarchy 右クリック → Simulation → Simulation Setup (files) の
   `unresolved` に **typedef した type 名**が出る（例: `top.sv:payload_t`）。
   **原因**: `SimulationSetup.AppendClassInstance` が
@@ -2579,6 +2613,51 @@
 - テスト **718 件合格**、`dotnet build` 0 エラー。
   `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances` は
   **変更を退避した状態でも落ちる**既存フレーキー（単独実行では合格）。
+
+### フォームの行クリックは階層ノードのクリックと同じ経路を通す (確定)
+
+- **要件**: Connection Check の行をクリックしたとき、
+  ① 新しい tab ではなく **RtlHierarchy のノードクリックと同じ挙動**
+  ② `minimalFileOpen` なら**単一ファイル**
+  ③ **RtlHierarchy 上でもそのインスタンスが選択状態**
+  ④ テキストを開いても**フォーカスはフォームに残る**
+  ⑤ 行の**色をコードと同じ**に
+- **① ② の修正: 開く経路を 2 本にしない。**
+  フォームは `reveal()` で自前の `showTextDocument` をしていた。これを
+  **`systemverilogLsp.openAt` コマンド**（`hierarchy.js`）に置き換えた。
+  `openAt` は既に minimal open（`closeOtherEditors`）/ caret 復元 / 再 parse を
+  持っているので、**呼ぶだけで 3 つとも揃う**。
+  > **教訓**: 「同じ挙動にしたい」と言われたら、**同じ関数を呼ぶ**のが正解。
+  > 3 つの挙動をフォーム側に写すと、必ずどれかが取り残される
+  > （実際 `minimalFileOpen` だけが効いていなかった）。
+- **③** は既存の `selectHierarchyNode` が既に満たしていた
+  （`view.reveal(node, { select: true, focus: false, expand: true })`）。
+  **`focus: false` は意図的**: ここで tree にフォーカスを渡すと ④ と衝突する。
+- **④ の修正: アクションの「後」にフォーカスを戻す。**
+  `panel.reveal(panel.viewColumn, false)` をアクションループの後に置く。
+  **前に置いても効かない**（エディタを開くのがフォーカスを奪う操作そのもの）。
+  `closePanel` の行は `return` してから抜ける（破棄済み panel を reveal しない）。
+  `reveal` の第 2 引数 `false` は「フォーカスを移すが、タブはアクティブにしない」。
+- **⑤ の設計: 文字列では色の切れ目を運べない。**
+  `UiSelectionForm.RenderRow` は `Func<UiSelectionRow, string?, string>` で、
+  **1 本の文字列**しか返せない。`DRIVER assign top.u_mid mid.sv:42` は
+  4 種類の色を持つので、文字列から run に戻す＝**パーサが済ませた
+  トークン化をやり直す**ことになる。そこで:
+  - `UiSelectionForm.RichRow`（`Func<UiSelectionRow, UiNode?>`）を新設。
+    `UiSelectionView` は **`RichRow` → `RenderRow` の順**に試す（色の方が情報が多い）。
+  - `ConnectionCheckForm.BuildRichRow` が run を組む。
+    `UiText.Tone` は `VerilogColorType`（パーサのパレットそのもの）。
+  - **色は推測しない**。signal の色は `ConnectionCheckBuilder.ColorAt` が
+    `IVerilogTextDocument.GetColorSpans()` から**その位置を覆う span** を読む。
+    `VerilogColorType` をテキストから決めると、エディタの強調表示と
+    食い違う第 2 の意見になる。
+  - `RenderRow` は**残す**（色を描けないホスト用）。両者が**同じ語順**に
+    なるよう、同じ 4 片から組む。
+- **テストの落とし穴（実測）**: `ConnectionCheckTests.cs` は
+  `PluginVerilogAvailable != true` のチェックアウトで **`<Compile Remove>` される**。
+  そこに足したテストは**ビルドも実行もされない**（`--list-tests` に出ない）。
+  実効のあるテストは **`UiProtocolTests`**（ハンドラ経由）と
+  **`WebviewScriptTests`**（JS 構造）に置いた。
 
 ### typedef は unresolved に出さない (確定)
 

@@ -335,6 +335,56 @@ public class UiProtocolTests : IDisposable
     }
 
     /// <summary>
+    /// A Connection Check row is sent as COLOURED runs, not one flat string.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>What this pins.</b> A row is a line of the design
+    /// (<c>DRIVER assign top.u_mid mid.sv:42</c>), and the editor paints its
+    /// pieces with different palette slots. One <c>RenderRow</c> string cannot
+    /// carry those boundaries, so the row goes over the wire as a stack of
+    /// toned texts.
+    /// </para>
+    /// <para>
+    /// The tones must be the PARSER's: the access phrase is a keyword, the
+    /// instance path an identifier, the file:line a comment. Re-deriving them
+    /// from the text on the host would be a second opinion that can disagree
+    /// with the editor's own highlighting.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Open_ConnectionCheckForm_SendsTheRowsAsColoredRuns()
+    {
+        (string uri, string text) = WriteTraceModule("ui_cc_tone.sv");
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        JsonElement opened = Request(handler, "rtl/ui/open", new
+        {
+            kind = "snippetForm",
+            snippet = "connectionCheck",
+            textDocument = new { uri },
+            position = new { line = TraceSignalLine, character = TraceSignalCharacter },
+        });
+
+        string tree = opened.GetProperty("tree").GetRawText();
+
+        // The row is a stack of runs, each carrying its own tone.
+        Assert.Contains("\"tone\"", tree);
+        Assert.Contains("\"keyword\"", tree);
+        Assert.Contains("\"comment\"", tree);
+
+        // A run is one line: a coloured piece must not wrap away from the rest
+        // of the row it belongs to.
+        Assert.Contains("\"noWrap\":true", tree);
+
+        // The plain string form is still there for a host that cannot render
+        // runs, and it is what the coloured runs must agree with - so both are
+        // present, not one instead of the other.
+        Assert.Contains("DRIVER", tree);
+    }
+
+    /// <summary>
     /// Activating a Connection Check row yields the two host operations the user
     /// asked for: select the RTL Hierarchy node, and select the access.
     ///

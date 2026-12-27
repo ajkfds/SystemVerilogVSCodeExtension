@@ -813,6 +813,56 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// A form row that points at a place must OPEN it through the hierarchy, and
+    /// the form must keep the keyboard.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Three behaviours, one owner.</b> Clicking a Connection Check row is
+    /// supposed to feel exactly like clicking a RTL Hierarchy node: the file
+    /// opens at the access, <c>minimalFileOpen</c> keeps a single editor open,
+    /// and the node the access belongs to is selected in the tree. The hierarchy
+    /// module already implements all of that, so the form must CALL it rather
+    /// than do its own <c>showTextDocument</c> - a second open path is how
+    /// "minimal file open works in the tree but not from the form" happens.
+    /// </para>
+    /// <para>
+    /// <b>Focus.</b> Opening an editor moves the keyboard into it, so walking a
+    /// list of rows would lose the list after the first click. The panel takes
+    /// the focus back after the actions run.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Form_OpensPlacesThroughTheHierarchyAndKeepsItsFocus()
+    {
+        string hierarchy = StripComments(ReadScript("hierarchy.js"));
+        string ui = StripComments(ReadScript("uiView.js"));
+
+        // The hierarchy owns "open this file at this position", including the
+        // minimal-file-open sweep and the re-parse. It is exposed as a command
+        // so another module can reuse it instead of re-implementing it.
+        Assert.Contains("registerCommand('systemverilogLsp.openAt'", hierarchy);
+        Assert.Contains("await openAt(target.uri, target.line, target.character", hierarchy);
+
+        // The form forwards to that command...
+        Assert.Contains("'systemverilogLsp.openAt'", ui);
+        // ... and no longer opens an editor itself. A direct showTextDocument
+        // here is exactly the duplication this pins against.
+        Assert.DoesNotContain("showTextDocument", ui);
+        Assert.DoesNotContain("openTextDocument", ui);
+
+        // The panel takes the focus back AFTER the actions, and only when it is
+        // not closing (a disposed panel must not be revealed).
+        int actions = ui.IndexOf("const actions = (result && result.hostActions)", StringComparison.Ordinal);
+        int reveal = ui.IndexOf("panel.reveal(", StringComparison.Ordinal);
+        int close = ui.IndexOf("if (closeRequested)", StringComparison.Ordinal);
+        Assert.True(actions >= 0 && reveal >= 0 && close >= 0,
+            "the action loop, the close branch and the reveal must all exist");
+        Assert.True(reveal > actions, "the focus must be restored after the actions ran");
+        Assert.True(close < reveal, "a closing panel must not be revealed");
+    }
+
+    /// <summary>
     /// The webview must handle <c>selectHierarchyNode</c>, and it must do so by
     /// forwarding the (file, instance path) pair to the hierarchy module.
     ///
