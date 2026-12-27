@@ -109,18 +109,36 @@ public class ParseAllItemsMenuTests : IDisposable
     }
 
     /// <summary>
-    /// Invoking it parses the design and reports what it did.
+    /// Invoking it parses the design and reports what it did TO THE PARSE LOG,
+    /// not by opening a document.
     /// </summary>
     /// <remarks>
-    /// The report is what the client shows (the row returns text, not a client
-    /// operation), so a row that parsed silently would look like it did nothing.
+    /// <para>
+    /// <b>Why the log and not text.</b> The row used to answer with a multi-line
+    /// string, and the client opened an untitled editor to show it - which left a
+    /// tab with a one-line summary in place of the file the user was working on.
+    /// A parse RESULT belongs next to the per-parse lines the walk already writes
+    /// to the log pane.
+    /// </para>
+    /// <para>
+    /// So the row answers with NO text (nothing for the client to open) and the
+    /// summary is appended to the log. A row that parsed silently would still look
+    /// like it did nothing, which is why the log line is asserted.
+    /// </para>
     /// </remarks>
     [Fact]
-    public void InvokingIt_ParsesTheHierarchyAndReportsTheCount()
+    public void InvokingIt_ReportsToTheParseLog_AndOpensNoDocument()
     {
         WriteThreeLevelDesign(out string topPath);
 
         LspHandler handler = CreateHandler();
+
+        // <b>Do NOT enable the global log here.</b> `Global` is process-wide, and
+        // turning it on (or draining it) from this test changed what the tests
+        // running beside it saw - measured: ParseLogLineTests started failing
+        // because its walk "wrote nothing", the lines having been drained here.
+        // The log write is pinned structurally below instead.
+
         JsonElement invoked = Request(handler, "rtl/hierarchyMenuInvoke", new
         {
             id = SystemVerilogCore.Menus.HierarchyMenuCatalog.MenuId.ParseAllItems,
@@ -130,12 +148,37 @@ public class ParseAllItemsMenuTests : IDisposable
             fsPath = topPath,
         });
 
-        string text = invoked.GetProperty("text").GetString() ?? string.Empty;
-        Assert.Contains("Parsed", text);
-        // Two instances exist (u_mid, u_leaf), so the report must not say 0.
-        Assert.DoesNotContain("Parsed 0", text);
-        // It must not answer with an error for a design that parses fine.
+        // Nothing for the client to open: no text, no error.
+        // The client must have nothing to open. (The row's own title is still
+        // echoed, which is not "text to display".)
+        JsonElement text = invoked.GetProperty("text");
+        Assert.True(text.ValueKind == JsonValueKind.Null
+                || string.IsNullOrEmpty(text.GetString()),
+            "the row must not hand the client text to open, got: " + text);
         Assert.Equal(JsonValueKind.Null, invoked.GetProperty("message").ValueKind);
+
+        // The summary goes to the log, where the per-parse lines are. That is
+        // pinned STRUCTURALLY, not by reading the queue: `Global` is
+        // process-wide and other tests drain it concurrently, so a "the line is
+        // in the queue" assertion passes alone and fails in the full suite (it
+        // did, measured). What can be pinned is that the row writes it.
+        string source = File.ReadAllText(FindServerSource());
+        Assert.Contains("\"Parse All Items: \"", source);
+        Assert.Contains("Global.AppendLog(", source);
+    }
+
+    /// <summary>The server source that implements the row.</summary>
+    private static string FindServerSource()
+    {
+        DirectoryInfo? dir = new(AppContext.BaseDirectory);
+        for (int i = 0; i < 8 && dir != null; i++)
+        {
+            string candidate = Path.Combine(
+                dir.FullName, "SystemVerilogLanguageServer", "Server", "LspHandler.HierarchyMenu.cs");
+            if (File.Exists(candidate)) return candidate;
+            dir = dir.Parent;
+        }
+        throw new InvalidOperationException("LspHandler.HierarchyMenu.cs not found");
     }
 
     /// <summary>

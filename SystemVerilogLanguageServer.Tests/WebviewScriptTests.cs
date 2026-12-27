@@ -759,6 +759,26 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// A menu row that answers with text must LOG it, not open a document.
+    /// </summary>
+    /// <remarks>
+    /// The row used to open an untitled editor holding the text, so a row whose
+    /// answer is a summary - Simulation Setup, Parse All Items - replaced the file
+    /// the user was working in with a read-only tab. The text is output, so it
+    /// belongs in the log, next to the per-parse lines the server writes there.
+    /// </remarks>
+    [Fact]
+    public void Hierarchy_LogsAMenuRowsText_InsteadOfOpeningADocument()
+    {
+        string text = StripComments(ReadScript("hierarchy.js"));
+
+        // No untitled document is created from a row's answer.
+        Assert.DoesNotContain("openTextDocument({", text);
+        // ... and the answer is logged.
+        Assert.Contains("provider.log((result.title", text);
+    }
+
+    /// <summary>
     /// The webview must handle <c>selectHierarchyNode</c>, and it must do so by
     /// forwarding the (file, instance path) pair to the hierarchy module.
     ///
