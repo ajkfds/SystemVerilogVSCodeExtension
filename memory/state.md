@@ -1,6 +1,24 @@
 # 現在の状態
 
-- 最終更新: **parse 探索の並列化を完了**（`memory/parse_architecture.md` の 7.4 の段階 1〜4 すべて）。
+- 最終更新: **Parse All Items が実際に再 parse するようにした**（1 件完了）。
+  **症状**: メニューの Parse All Items を選んでも **Parse Log に何も出ない**。
+  **原因**: `ParseInstanceItem` の先頭の
+  `if (!instance.ReparseRequested && IsInstanceParseCurrent(...)) return;` が
+  **stamp が current な全ノードで return** していた。このチェックは
+  **この行が信じないもの**（stamp）そのものなので、**parse が 1 回も走らず
+  ログも出ず「成功」と報告**していた（＝何もしないのに成功）。
+  **修正後**: AllItems は **stamp を無視**し、**内容キャッシュも 1 パス 1 キーだけ
+  迂回**する。fan-out（同じ `KeyGenerator` の 20 ノード）は `TryAdd` で
+  **最初の 1 個だけ parse** し、残りは同じパス内で新しい結果を再利用。
+  パスを抜けると集合を捨てるので**次の実行では再び parse**。
+  **SimSetup は cache を使う**（`parseAllItems: false`）。読むだけで直していないため。
+  **`AsyncLocal` を使わない理由**: ファイル walk は `Parallel.For` で並列に走り、
+  walk スレッドの `AsyncLocal` は**ワーカーのプールスレッドに流れない**。
+  テスト **758 件合格**（3 回中 2 回クリーン、1 回は既知の
+  `ExpandBeforeBackgroundParseFinishes` フレーキー）。
+  旧契約を固定していた 3 テストを**反転**、`ParseAllItemsReparsesTests` を追加。
+  詳細は `memory/parse_architecture.md` の 2.3。
+- 直前: **parse 探索の並列化を完了**（`memory/parse_architecture.md` の 7.4 の段階 1〜4 すべて）。
   1. **上方向を深さ順に**（`ComputeDependencyDepths`）＋ **進展が無ければ打ち切り**
      （unfound 総数の比較）。実測: チェーン **0 パス**、モジュール欠落 **1 パス**
      （以前はどちらも最大 4 パス）。

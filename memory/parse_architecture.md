@@ -140,6 +140,40 @@ unfound を報告し続ける。
 
 ---
 
+### 2.3 "Parse All Items" の契約（2026-XX 修正）
+
+**症状**: メニューの Parse All Items を選んでも **Parse Log に何も出ない**。
+
+**原因**: `ParseInstanceItem` の先頭で
+
+```csharp
+if (!instance.ReparseRequested && IsInstanceParseCurrent(instance, source)) return;
+```
+
+が **stamp が current な全ノードで return** していた。このチェックは
+「前回 parse からテキストが動いていない」という **stamp の判定**そのもので、
+**この行が信じないもの**。よって **parse が 1 回も走らず、ログも出ず、
+「成功」と報告していた**（何もしないのに）。
+
+**現在の契約**:
+
+| | stamp（アイテムの鮮度） | 内容キャッシュ | ログ |
+|---|---|---|---|
+| 通常の walk / SimSetup | **信じる**（skip する） | **使う** | ヒット時は出ない |
+| **Parse All Items** | **信じない**（必ず parse 経路へ） | **1 パス 1 キーだけ迂回** | **出る** |
+
+**「1 パス 1 キー」の意味**: fan-out（1 モジュールを 20 箇所から instance）は
+**同じ `KeyGenerator`** を持つので、`TryAdd` で**最初の 1 個だけ parse** し、
+同じパスの残りは**その新しい結果を再利用**する。パスを抜けると集合は捨てるので、
+**次の実行では再び parse** する。
+
+**なぜ `AsyncLocal` ではないか**: ファイル walk は `Parallel.For` で並列に走り、
+walk スレッドで設定した `AsyncLocal` は**ワーカーのプールスレッドに流れない**。
+必要な場所で黙って null になる。全体設計パスは**同時に 1 つ**しか走らないので、
+明示的な begin/end を持つ通常のフィールドで正しい。
+
+---
+
 ## 3. 階層 walk の構造
 
 ### 3.1 下方向（探索）
@@ -318,4 +352,5 @@ while (reparseTargets.Count > 0) {
 | `DependencyOrderedReparseTests` | 深さ順の上方向と「進展が無ければ打ち切り」（0 パス / 1 パス） |
 | `VerilogItemListConcurrencyTests` | 子リストのロック（並列 add/snapshot/remove で壊れない） |
 | `FanOutDescentTests` | fan-out の降下を 1 回にしつつ、全ノードのフラグはクリアされる |
+| `ParseAllItemsReparsesTests` | AllItems は**再 parse** する（cache で答えない）／ただし 1 パス 1 キー／毎回 parse |
 | `DependencyOrderedReparseTests` | 深さ順の上方向と「進展が無ければ打ち切り」（0 パス / 1 パス） |
