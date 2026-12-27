@@ -116,7 +116,12 @@ public class HierarchyAnalysisCompletenessTests : IDisposable
         string source = File.ReadAllText(path);
 
         // The walk records that it was cut short...
-        Assert.Contains("LastWalkTruncated = true;", source, StringComparison.Ordinal);
+        // The flag is set through its property now, which writes the backing
+        // field atomically - the file walks run in parallel, so a plain field
+        // assignment could lose the update and report a truncated walk as
+        // complete. The property is the wiring; this pins that the walk uses it.
+        Assert.Contains("Volatile.Write(ref _lastWalkTruncated, true);", source,
+            StringComparison.Ordinal);
         // ...and the report carries that fact to the host.
         Assert.Contains("report.WasTruncated = LastWalkTruncated;", source, StringComparison.Ordinal);
         // Cleared per walk, so a previous truncated pass cannot taint a
