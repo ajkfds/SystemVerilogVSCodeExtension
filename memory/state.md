@@ -1,6 +1,29 @@
 # 現在の状態
 
-- 最終更新: **Connection Check の横並び維持と行の色を直した**（1 件完了）。
+- 最終更新: **Connection Check の行クリックで該当 word を選択状態にした**（1 件完了）。
+  **要件**: 行をクリックしたとき text を開くだけでなく、**該当 word を選択**する。
+  **原因**: `reveal` アクションは `Line` / `Character` しか運んでおらず、
+  ホストは**キャレットを置くだけ**だった。1 行に識別子が複数あると
+  （`assign net = other;`）どれを指しているか分からず、次の打鍵が
+  **別の場所を編集**してしまう。
+  **修正（4 層に同じ情報を通す）**:
+  1. `ConnectionCheckEndpoint.Length`（パーサの `WordReference.Length`）を追加。
+     **テキストから語境界を再導出しない**。
+  2. `HostAction.Length` → `UiWireAction.Length` → `rtl/ui/event` の wire。
+  3. `uiView.js` の `reveal(..., length)` が `openAt` コマンドへ転送。
+  4. `hierarchy.js` の `openAt(..., length)` が
+     `editor.selection = new vscode.Selection(start, end)` にする。
+  **罠（実測）**: `new vscode.Position(line, character + length)` は
+  **行末を超えると例外**を投げる。フォームは古い parse から作られているので
+  ファイルが縮んでいることがある。`Math.min(start.character + length, lineLength)`
+  で**クランプ**する（古い長さは「先頭にキャレット」へ縮退。例外にしない）。
+  テスト:
+  - `UiProtocolTests.Event_ConnectionCheckActivation_SelectsTheWord`
+    （wire の `length` が数値で、`net` の 3 文字であること）
+  - `WebviewScriptTests.Form_SelectsTheWordWhenOpeningAPlace`
+    （`openAt` が length を受け Selection を作る・クランプ・転送・`action.length`）
+  **771 件合格**、`dotnet build` 0 エラー。
+- 直前: **Connection Check の横並び維持と行の色を直した**（1 件完了）。
   **症状**: ① Form と text が横並びで開くが、**行をクリックすると text が
   Form の列に開いて Form が消え**、2 列が 1 列に潰れる ② 行の色が**薄い**。
   **原因 ①**: `openAt` の `showTextDocument` に `viewColumn` を渡していなかった。
@@ -2635,6 +2658,35 @@
 - テスト **718 件合格**、`dotnet build` 0 エラー。
   `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances` は
   **変更を退避した状態でも落ちる**既存フレーキー（単独実行では合格）。
+
+### 行クリックは該当 word を選択する (確定)
+
+- **要件**: Connection Check の行をクリックしたとき、text を開くだけでなく
+  **該当する word を選択状態**にする。
+- **原因**: `reveal` アクションが `Line` / `Character` しか運んでおらず、
+  ホストは `editor.selection = new Selection(pos, pos)` で
+  **キャレットを置くだけ**だった。1 行に識別子が複数ある行
+  （`assign net = other;`）では、どれを指しているのか見て分からず、
+  **次の打鍵が別の識別子を編集する**。
+- **修正**: **長さを 4 層に通す**。層ごとに別の型なので、途中で落ちやすい。
+  | 層 | 追加したもの |
+  |---|---|
+  | パーサ | `ConnectionCheckEndpoint.Length` ← `WordReference.Length` |
+  | UI 契約 | `HostAction.Length` |
+  | wire | `UiWireAction.Length` + `ToWireActions` の転送 |
+  | client | `reveal(..., length)` → `openAt(..., length)` → `Selection(start, end)` |
+- **テキストから語境界を再導出しない**: パーサが**その参照の長さ**を既に持っている。
+  ホスト側で識別子文字を走査すると、`\escaped` 名や `$` を含む名前で
+  パーサと食い違う第 2 の意見になる。
+- **罠（実測）**: `new vscode.Position(line, character + length)` は
+  **行末を超えると例外**を投げる。フォームは**古い parse** から作られているので、
+  その後にファイルが縮んでいることがある。必ず
+  `Math.min(start.character + length, doc.lineAt(line).text.length)` で
+  **クランプ**する。古い長さは「先頭にキャレット」へ**縮退**させ、例外にしない。
+  （コメントに「クランプする」と書きながら実装を忘れており、テストで気づいた。）
+- **注意**: `openAt` の引数が 7 個になった。**末尾に足す**こと
+  （`savedSelection` / `viewColumn` の位置を動かすと、階層側の既存呼び出しが
+  別の意味でコンパイルを通ってしまう）。
 
 ### フォームの行はエディタ列に開く／ナビゲーション行は状態を持たない (確定)
 

@@ -385,6 +385,56 @@ public class UiProtocolTests : IDisposable
     }
 
     /// <summary>
+    /// The <c>reveal</c> action carries the LENGTH of the word, so the client can
+    /// select it rather than only place a caret in front of it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>What this pins.</b> A row points at one ACCESS, and a line can hold
+    /// several identifiers (<c>assign net = other;</c>). A bare position leaves
+    /// the user unable to tell which one was meant, and the next keystroke edits
+    /// the wrong place.
+    /// </para>
+    /// <para>
+    /// The length must be the PARSER's reference length - the exact word the
+    /// trace followed - not a word boundary re-derived on the host from the text.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Event_ConnectionCheckActivation_SelectsTheWord()
+    {
+        (string uri, string text) = WriteTraceModule("ui_cc_sel.sv");
+        LspHandler handler = CreateInitializedHandler();
+        DidOpen(handler, uri, text);
+
+        JsonElement opened = Request(handler, "rtl/ui/open", new
+        {
+            kind = "snippetForm",
+            snippet = "connectionCheck",
+            textDocument = new { uri },
+            position = new { line = TraceSignalLine, character = TraceSignalCharacter },
+        });
+        string panelId = opened.GetProperty("panelId").GetString()!;
+
+        JsonElement result = Request(handler, "rtl/ui/event",
+            new { panelId, kind = "key", key = "Enter" });
+
+        bool sawReveal = false;
+        foreach (JsonElement action in result.GetProperty("hostActions").EnumerateArray())
+        {
+            if (action.GetProperty("kind").GetString() != "reveal") continue;
+            sawReveal = true;
+
+            // A length is present and non-zero: the traced signal's own name.
+            Assert.Equal(JsonValueKind.Number, action.GetProperty("length").ValueKind);
+            int length = action.GetProperty("length").GetInt32();
+            Assert.True(length > 0, "the reveal must carry the word's length");
+            Assert.Equal("net".Length, length);
+        }
+        Assert.True(sawReveal, "activating a row must reveal the access");
+    }
+
+    /// <summary>
     /// Activating a Connection Check row yields the two host operations the user
     /// asked for: select the RTL Hierarchy node, and select the access.
     ///

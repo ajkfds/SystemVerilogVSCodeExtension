@@ -888,7 +888,7 @@ public class WebviewScriptTests
         string ui = StripComments(ReadScript("uiView.js"));
 
         // openAt takes the column and passes it to showTextDocument...
-        Assert.Contains("async function openAt(uriString, line, character, log, savedSelection, viewColumn)", hierarchy);
+        Assert.Contains("savedSelection, viewColumn, length)", hierarchy);
         Assert.Contains("viewColumn }", hierarchy);
 
         // ... and the command forwards it, so a caller can name it.
@@ -899,6 +899,40 @@ public class WebviewScriptTests
         Assert.Contains("own - 1", ui);
         // A bare Beside would land in a third column (see the remarks).
         Assert.DoesNotContain("return vscode.ViewColumn.Beside;", ui);
+    }
+
+    /// <summary>
+    /// A form row must SELECT the word it points at, not just place a caret.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A row names one ACCESS, and a line can hold several identifiers
+    /// (<c>assign net = other;</c>). Landing a bare caret in front of one of them
+    /// leaves the user unable to tell which was meant, and the next keystroke
+    /// edits the wrong place.
+    /// </para>
+    /// <para>
+    /// The length travels with the action (the parser's own reference length) and
+    /// is applied as a SELECTION. It must be clamped: a position past the end of
+    /// the line throws, and the form was built from an earlier parse.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Form_SelectsTheWordWhenOpeningAPlace()
+    {
+        string hierarchy = StripComments(ReadScript("hierarchy.js"));
+        string ui = StripComments(ReadScript("uiView.js"));
+
+        // openAt takes the length and turns it into a selection...
+        Assert.Contains("savedSelection, viewColumn, length)", hierarchy);
+        Assert.Contains("new vscode.Selection(start, end)", hierarchy);
+        // ... clamped to the line, so a stale length degrades instead of throwing.
+        Assert.Contains("Math.min(start.character + length, lineLength)", hierarchy);
+
+        // The command forwards it, and the form passes it on.
+        Assert.Contains("target.length", hierarchy);
+        Assert.Contains("action.length", ui);
+        Assert.Contains("length: length || 0", ui);
     }
 
     /// <summary>
