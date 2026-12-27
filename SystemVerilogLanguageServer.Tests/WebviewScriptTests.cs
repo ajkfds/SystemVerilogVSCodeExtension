@@ -863,6 +863,45 @@ public class WebviewScriptTests
     }
 
     /// <summary>
+    /// A form row must open the text in the EDITOR column, so the side-by-side
+    /// layout survives.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> Connection Check opens as a panel beside the
+    /// editor. Clicking a row opened the text in the ACTIVE column - which is the
+    /// panel's own, because the panel was just revealed - so the form was
+    /// replaced and the two-column layout collapsed to one.
+    /// </para>
+    /// <para>
+    /// <b>Why not <c>ViewColumn.Beside</c>.</b> "Beside" means "next to the
+    /// active column", and after a row click the active column IS the panel, so
+    /// asking for Beside opens a THIRD column instead of switching the text where
+    /// the editor already is. The column is therefore derived from the panel's
+    /// own: the editor sits on its left.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Form_OpensTextInTheEditorColumn_SoTheLayoutStaysSideBySide()
+    {
+        string hierarchy = StripComments(ReadScript("hierarchy.js"));
+        string ui = StripComments(ReadScript("uiView.js"));
+
+        // openAt takes the column and passes it to showTextDocument...
+        Assert.Contains("async function openAt(uriString, line, character, log, savedSelection, viewColumn)", hierarchy);
+        Assert.Contains("viewColumn }", hierarchy);
+
+        // ... and the command forwards it, so a caller can name it.
+        Assert.Contains("target.viewColumn", hierarchy);
+
+        // The form asks for the column derived from the panel, not the default.
+        Assert.Contains("textColumn(panel)", ui);
+        Assert.Contains("own - 1", ui);
+        // A bare Beside would land in a third column (see the remarks).
+        Assert.DoesNotContain("return vscode.ViewColumn.Beside;", ui);
+    }
+
+    /// <summary>
     /// The webview must handle <c>selectHierarchyNode</c>, and it must do so by
     /// forwarding the (file, instance path) pair to the hierarchy module.
     ///

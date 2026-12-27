@@ -1,6 +1,28 @@
 # 現在の状態
 
-- 最終更新: **Connection Check の行クリックを階層ノードのクリックと同じ挙動にした**（1 件完了）。
+- 最終更新: **Connection Check の横並び維持と行の色を直した**（1 件完了）。
+  **症状**: ① Form と text が横並びで開くが、**行をクリックすると text が
+  Form の列に開いて Form が消え**、2 列が 1 列に潰れる ② 行の色が**薄い**。
+  **原因 ①**: `openAt` の `showTextDocument` に `viewColumn` を渡していなかった。
+  VS Code の既定は**アクティブ列**で、フォームは `ViewColumn.Beside` で開いた
+  直後＝**アクティブ列がフォーム自身**。よって text がフォームを置き換えた。
+  **修正**: `openAt` に `viewColumn` を追加し、コマンドが転送、
+  `uiView.js` の `textColumn(panel)` が**パネルの 1 つ左**（＝エディタの列）を返す。
+  **`ViewColumn.Beside` を返してはいけない**: Beside は「**アクティブ列の隣**」で、
+  クリック後のアクティブ列はパネルなので**3 列目**ができる。実測で踏んだ。
+  **原因 ②**: 行の状態が `UiState.Empty` になり、CSS の
+  `.state-empty { opacity: 0.5 }` が**行全体（色付き run を含む）**を半透明にしていた。
+  `StateOf` は「今書かれている値」と「書く値」を比べる＝**書き込む行の質問**で、
+  移動先でしかない行には答えられない。
+  **修正**: ナビゲーション行は `UiState.None`（＝「状態を持たない行」）。
+  CSS クラスが付かないので減光されない。
+  テスト: `UiSelectionViewTests.ANavigationRow_HasNoDecisionState`（Empty/Rejected/Kept
+  でないこと + run の Tone が残ること）、
+  `WebviewScriptTests.Form_OpensTextInTheEditorColumn_SoTheLayoutStaysSideBySide`
+  （`openAt` が column を受け取る・`textColumn(panel)`・`own - 1`・
+  `return ViewColumn.Beside` を含まない）。
+  **769 件合格**、`dotnet build` 0 エラー。
+- 直前: **Connection Check の行クリックを階層ノードのクリックと同じ挙動にした**（1 件完了）。
   **要件（4 つ）**: ① 新 tab を開かず**階層ノードのクリックと同じ**にする
   ② `minimalFileOpen` で**単一ファイル**に ③ **RtlHierarchy 上でも選択状態**に
   ④ テキストを開いても**フォーカスはフォームに残す** ⑤ **行の色をコードと同じに**。
@@ -2613,6 +2635,42 @@
 - テスト **718 件合格**、`dotnet build` 0 エラー。
   `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances` は
   **変更を退避した状態でも落ちる**既存フレーキー（単独実行では合格）。
+
+### フォームの行はエディタ列に開く／ナビゲーション行は状態を持たない (確定)
+
+- **症状 ①**: Connection Check は Form と text が**横並び**で開くのに、
+  **行をクリックすると 1 列に潰れる**（Form が消える）。
+- **原因 ①**: `openAt` が `showTextDocument(doc, { preview: false })` と
+  **列を指定していなかった**。VS Code の既定は**アクティブ列**で、フォームは
+  `ViewColumn.Beside` で開いた直後なので**アクティブ列＝フォームの列**。
+  結果 text がフォームを置き換えた。
+- **修正 ①**: `openAt(..., viewColumn)` を追加 → コマンドが `target.viewColumn`
+  を転送 → `uiView.js` の `textColumn(panel)` が**パネルの 1 つ左**を返す
+  （エディタはパネルの左にいる）。
+  > **罠（実測）**: `ViewColumn.Beside` を返してはいけない。Beside は
+  > 「**アクティブ列の隣**」で、クリック後のアクティブ列は**パネル自身**。
+  > よって 3 列目ができて、横並びは直らないまま列だけ増える。
+  > **列はパネルの `viewColumn` から導出する**。
+- **症状 ②**: 行の色が**薄い**。
+- **原因 ②**: `UiSelectionModel.StateOf(currentValue, result)` が
+  `UiState.Empty` を返し、CSS `.state-empty { opacity: 0.5 }` が
+  **行全体（色付き run を含む）**を半透明にしていた。
+  `StateOf` は「今書かれている値」と「書く値」を比べる＝
+  **書き込む行にしか答えられない質問**。移動先でしかない行は
+  `CurrentValue` も候補も無いので必ず `Empty` になっていた。
+- **修正 ②**: ナビゲーション行は `UiState.None`（`UiState` の
+  「状態を持たない行」）。`None` は CSS クラスに落ちないので減光されない。
+  `StateOf` 自体は**変えない**: 決定行（auto-connect / port connection）では
+  正しい規則なので、呼び出し側で「決定行かどうか」を分ける。
+- テスト:
+  - `UiSelectionViewTests.ANavigationRow_HasNoDecisionState`
+    （`select:0` の state が Empty/Rejected/Kept の**どれでもない**、
+    かつ run の `Tone` が残っている）
+  - `WebviewScriptTests.Form_OpensTextInTheEditorColumn_SoTheLayoutStaysSideBySide`
+    （`openAt` が column を受け取る / `textColumn(panel)` / `own - 1` /
+    `return vscode.ViewColumn.Beside;` を**含まない**）
+- **`Assert.Null(row.State)` にしないこと**: `None` は `UiState.None` として
+  **値を持つ**（`null` ではない）。「減光される状態か」を問うのが正しい。
 
 ### フォームの行クリックは階層ノードのクリックと同じ経路を通す (確定)
 

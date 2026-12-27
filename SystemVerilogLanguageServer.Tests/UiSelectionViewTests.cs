@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using SystemVerilogCore.Documents;
 using SystemVerilogCore.Ui;
 using Xunit;
 
@@ -269,6 +270,57 @@ public class UiSelectionViewTests
         Assert.DoesNotContain(nodes, n => n.Id == "reject:0");
         Assert.DoesNotContain(nodes, n => n.Id == "apply");
         Assert.Contains("rendered:0", Texts(view.Build()));
+    }
+
+    /// <summary>
+    /// A navigation row carries NO decision state, so the host does not dim it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> A Connection Check row is coloured by the
+    /// parser, but the colours looked washed out.
+    /// </para>
+    /// <para>
+    /// <b>Why.</b> The row state is derived by comparing "what is written" with
+    /// "what will be written" - a question only a row that WRITES something can
+    /// answer. A destination has neither, so the state came out as
+    /// <see cref="UiState.Empty"/>, and the host paints that class at 50%
+    /// opacity. The dimming was applied to the whole row, colour runs included.
+    /// </para>
+    /// <para>
+    /// A navigation row is not a decision, so it must report
+    /// <see cref="UiState.None"/> - the same "not a stateful row" value the
+    /// declaration documents.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void ANavigationRow_HasNoDecisionState()
+    {
+        UiSelectionView view = new(new UiSelectionModel(new[]
+        {
+            new UiSelectionRow { Key = "0", Label = "DRIVER   assign" },
+        }))
+        {
+            Title = "trace",
+            RichRow = _ => new UiText { Text = "DRIVER assign", Tone = VerilogColorType.Keyword },
+            Activate = (_, _) => System.Array.Empty<HostAction>(),
+        };
+
+        UiNode tree = view.Build();
+        List<UiNode> nodes = Flatten(tree);
+
+        // The row itself must not be marked Empty / Rejected / Kept: every one of
+        // those is a decision state, and the host DIMS all three (`.state-empty`
+        // is 50% opacity, `.state-kept` 60%). `None` maps to no CSS class at all,
+        // which is exactly the "not a stateful row" the enum documents.
+        UiNode row = nodes.First(n => n.Id == "select:0");
+        Assert.NotEqual(UiState.Empty, row.State);
+        Assert.NotEqual(UiState.Rejected, row.State);
+        Assert.NotEqual(UiState.Kept, row.State);
+
+        // ... and the coloured run must survive with its tone intact.
+        UiText run = nodes.OfType<UiText>().First(t => t.Text.Contains("DRIVER"));
+        Assert.Equal(VerilogColorType.Keyword, run.Tone);
     }
 
     /// <summary>
