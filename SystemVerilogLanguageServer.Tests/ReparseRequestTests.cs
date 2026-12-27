@@ -210,6 +210,9 @@ public class ReparseRequestTests : IDisposable
             CancellationToken.None, parseAllItems: true);
         Assert.True(core.LastWalkFileCount > 0,
             "Parse All Items must visit the design even when no item requests a re-parse");
-        Assert.Equal(before, mid.InstanceParseCount);
+        // <b>And it re-parses</b>: the row means "do not trust the stamps or the
+        // cache", which is why it also bypasses the per-item verdict above.
+        Assert.True(mid.InstanceParseCount > before,
+            "Parse All Items must re-parse, not answer from the cache");
     }
 }

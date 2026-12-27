@@ -112,12 +112,13 @@ public class HierarchyWalkDecisionTests : IDisposable
     /// </summary>
     /// <remarks>
     /// That row refuses to trust the per-item STAMP ("the text has not changed
-    /// since I parsed this"), not the identity of the content. Skipping the
-    /// cache check made it re-parse once per NODE, which is the super-linear
-    /// cost the cache exists to prevent.
+    /// since I parsed this") AND the content cache: the user reached for it
+    /// because they believe what is there is wrong. What it must still not do is
+    /// parse the same content once per NODE - the per-pass key set prevents that
+    /// (see ParseAllItemsReparsesTests).
     /// </remarks>
     [Fact]
-    public void ParseAllItems_StillReusesTheContentCache()
+    public void ParseAllItems_Reparses()
     {
         var chain = CreateChain();
         chain.Core.WalkAllHierarchiesToLeaves(
@@ -132,8 +133,12 @@ public class HierarchyWalkDecisionTests : IDisposable
 
         Assert.True(chain.Core.LastWalkFileCount > 0,
             "Parse All Items must visit every item");
-        Assert.Equal(midParses, chain.Mid.InstanceParseCount);
-        Assert.Equal(leafParses, chain.Leaf.InstanceParseCount);
+        // <b>It re-parses</b>: the row's whole point is "do not trust what is
+        // already there", so the content cache must not answer for it. Each
+        // content is still parsed only ONCE per pass (see
+        // ParseAllItemsReparsesTests for the fan-out case).
+        Assert.True(chain.Mid.InstanceParseCount > midParses);
+        Assert.True(chain.Leaf.InstanceParseCount > leafParses);
     }
 
     /// <summary>

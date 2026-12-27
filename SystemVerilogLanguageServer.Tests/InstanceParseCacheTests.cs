@@ -274,7 +274,12 @@ public class InstanceParseCacheTests : IDisposable
             CancellationToken.None, parseAllItems: true);
         Assert.True(core.LastWalkFileCount > 0,
             "Parse All Items must visit the design again even when nothing requests a re-parse");
-        Assert.Equal(before, leaf.InstanceParseCount);
+        // <b>And it PARSES again</b> - the row exists because the user does not
+        // trust what is already there, so answering from the cache would defeat
+        // it. (It still parses each CONTENT once per pass: see
+        // ParseAllItemsReparsesTests for the fan-out case.)
+        Assert.True(leaf.InstanceParseCount > before,
+            "Parse All Items must re-parse, not answer from the cache");
     }
 
     /// <summary>
