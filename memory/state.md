@@ -2623,6 +2623,15 @@
   5. **クラスを typedef した変数**もクラスファイルを集める
   6. **本当に無いモジュール**は今も報告する（報告自体を殺していない）
   4〜6 が「直しすぎ」を防ぐ向き。**765 件合格**、`dotnet build` 0 エラー。
+- **全体実行で 1 件落ちる件は今回の退行ではない（実測で確認）**:
+  全体実行のたびに**違う 1 件**が落ちる（`FanOutDescentTests` /
+  `InstanceParseCacheTests` / `ExpandBeforeBackgroundParseFinishes` /
+  `DidChangeWatchedFiles_PushesHierarchyInvalidated`）。いずれも**単独実行では合格**。
+  **`SimulationSetup.cs` の修正を戻して全体実行**すると
+  `ExpandBeforeBackgroundParseFinishes_ShowsInstances` が**同じように落ちた**
+  （同時に typedef の新テスト 5 件が落ちて、テストがバグを捉えていることも確認）。
+  つまり**並列実行時の既存フレーキー**で、この修正とは無関係。
+  迷ったら「修正を戻して全体実行」で切り分けるのが確実（単独実行だけでは判断できない）。
 
 ### Simulation Setup の unresolved は 2 パス目で消す (確定)
 
