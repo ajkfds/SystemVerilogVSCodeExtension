@@ -220,7 +220,7 @@ WalkAllHierarchiesToLeaves
 
 | # | 制約 | 内容 |
 |---|---|---|
-| C1 | `_hierarchyUpdateSemaphore` | 列挙が**プロセス全体**で 1 本のロックを取る。parse はその内側なので実質直列 |
+| C1 | `_hierarchyUpdateSemaphore` | 列挙が**プロセス全体**で 1 本のロックを取る。**parse は外に出した**が、ツリー更新はまだ直列 |
 | C2 | `_buildLock` との順序 | 列挙は semaphore → `_buildLock`、parser は `_buildLock` → semaphore。**ABBA になるため `FindInstanceItem` は no-lock 経路を使う**（修正済み・構造テストで固定） |
 | C3 | `RegisterNameSpace` | `ReaderWriterLockSlim`。並列 parse の実効並度はここで頭打ち |
 | C4 | `_buildingFile` | 他ファイル build 中の名前解決は部分結果を返す。並列下では偽の未解決として上方向へ流れる |
@@ -277,12 +277,29 @@ while (reparseTargets.Count > 0) {
 |---|---|
 | 1. 上方向を深さ降順に | **実装済み**（`ComputeDependencyDepths`） |
 | 2. 進展が無ければ打ち切る | **実装済み**（unfound 総数の比較） |
-| 3. `completeIds` によるデデュップ | **未実装** |
-| 4. 下方向の並列化 | **未実装**（`_hierarchyUpdateSemaphore` から parse を外す。C2 の再発防止テストが前提） |
+| 3. fan-out の降下デデュップ | **実装済み**（`descendedContent`） |
+| 4. 下方向の並列化 | **実装済み**（ファイル単位・`Parallel.For`） |
 
 段階 1〜2 の効果は実測済み: 依存チェーンは**上方向 0 パス**、
 モジュール欠落は**1 パス**（以前はどちらも最大 4 パス）。
-段階 3〜4 は**並列化**が目的で、これはまだ手を付けていない。
+
+**段階 3 の設計変更（重要）**: 当初は「ノードの `InstanceKey`」でデデュップ
+する予定だったが、**それは内容キーであってノードの同一性ではない**。
+`leaf u_a(); leaf u_b();` は**同じ `InstanceKey`** なので、ノードをスキップすると
+**`u_b` の再 parse フラグが立ったまま**残る（実測でテストが落ちた）。
+正しい分割は:
+
+- **フラグはノード単位**（スキップしない）
+- **降下だけ内容単位でスキップ**（`descendedContent`）
+
+`WalkBelowCore` は子を列挙して push した**後**に内容を claim するので、
+レベルは毎回描かれ、降下だけが 1 回になる。
+
+**段階 4 の前提として先に必要だったもの**（すべて実装済み）:
+- `VerilogItemList` のロック（`Dictionary` + `List` は並列更新で壊れる）
+- parse を `_hierarchyUpdateSemaphore` の外へ（中にあると全 parse が直列）
+- `descendedContent` を `ConcurrentDictionary` に、カウンタを
+  `Interlocked` / `Volatile` に
 
 ---
 
@@ -299,4 +316,6 @@ while (reparseTargets.Count > 0) {
 | `ProgressiveWorkspacePublishTests` | 初期読み込み中に階層が段階的に出ること |
 | `SimulationSetupWhileWalkingTests` | 背景 walk 中でも Simulation Setup が返ること |
 | `DependencyOrderedReparseTests` | 深さ順の上方向と「進展が無ければ打ち切り」（0 パス / 1 パス） |
+| `VerilogItemListConcurrencyTests` | 子リストのロック（並列 add/snapshot/remove で壊れない） |
+| `FanOutDescentTests` | fan-out の降下を 1 回にしつつ、全ノードのフラグはクリアされる |
 | `DependencyOrderedReparseTests` | 深さ順の上方向と「進展が無ければ打ち切り」（0 パス / 1 パス） |

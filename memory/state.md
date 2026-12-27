@@ -1,6 +1,22 @@
 # 現在の状態
 
-- 最終更新: **上方向 reparse を「深さ順」＋「進展が無ければ打ち切り」にした**（1 件完了）。
+- 最終更新: **parse 探索の並列化を完了**（`memory/parse_architecture.md` の 7.4 の段階 1〜4 すべて）。
+  1. **上方向を深さ順に**（`ComputeDependencyDepths`）＋ **進展が無ければ打ち切り**
+     （unfound 総数の比較）。実測: チェーン **0 パス**、モジュール欠落 **1 パス**
+     （以前はどちらも最大 4 パス）。
+  2. **`VerilogItemList` をロックで保護**。`Dictionary` + `List` は並列更新で壊れる
+     （実測: "non-concurrent collections" と "Collection was modified"）。
+  3. **fan-out の降下を 1 回に**（`descendedContent`）。**内容キーでノードを
+     スキップしてはいけない** — `leaf u_a(); leaf u_b();` は同じ `InstanceKey` なので、
+     ノードをスキップすると **`u_b` のフラグが残る**（実測でテストが落ちた）。
+     正しくは**フラグはノード、降下は内容**。
+  4. **ファイル単位の並列 walk**（`Parallel.For`）。前提として parse を
+     `_hierarchyUpdateSemaphore` の外へ出し、共有状態を
+     `ConcurrentDictionary` / `Interlocked` / `Volatile` にした。
+  テスト **755 件合格**（3 回連続）、`dotnet build` 0 エラー。
+  新規: `DependencyOrderedReparseTests` / `VerilogItemListConcurrencyTests` /
+  `FanOutDescentTests`。
+- 直前: **上方向 reparse を「深さ順」＋「進展が無ければ打ち切り」にした**（1 件完了）。
   **計測で分かったこと（前提の訂正を含む）**:
   - 依存チェーンは**上方向 0 パス**で解決する。下方向の walk が既に解決している
     （入れ子のインスタンスは**親の parse 結果から** parse されるため）。
