@@ -1,6 +1,32 @@
 # 現在の状態
 
-- 最終更新: **コメント規約を `.agents/rules.md` §6 に追加**（1 件完了）。
+- 最終更新: **フォームの見た目を editor に合わせ、候補のある行だけ bold にした**（1 件完了）。
+  **症状**: snippet / auto-connect のフォームの item が**半透明**に見え、
+  文字サイズ・font・色付けも editor と揃っていなかった。
+  **原因**: ① `uiRenderer.js` の de-emphasis が `opacity`（`.text.muted` 0.7 /
+  `.state-empty` 0.5 / `.state-kept` 0.6）。opacity は**部分木全体**に効くので、
+  行の中の parser tone 付き run まで薄くなっていた（`.state-*` は行に付くので
+  全 run の祖先）。② `body` が `--vscode-font-family` / `--vscode-font-size` /
+  `--vscode-foreground`（workbench の UI font）だった。
+  **修正（4 点）**:
+  1. `body` を `--vscode-editor-font-family` / `-font-size` / `-font-weight` /
+     `-foreground` に（fallback は従来の UI 変数）。`.input-field` も同様。
+  2. de-emphasis を**色**に（`--vscode-descriptionForeground`）。`color` は継承だが
+     run 自身の `style.color`（tone table）が勝つので tone は消えない。
+  3. `.state-*` は**規則を持たない**（glyph の kind が既に決定を表す。行に規則を置くと
+     tone を上書きするか部分木を減光する）。class は host 用のフックとして残す。
+  4. `UiStyle.Emphasis` を新設し、`UiSelectionView.BuildExpression` が
+     **`Candidates.Count > 0` の行だけ**付ける（`font-weight: 600`）。
+     **1 行だけ bold** = 「ここは選べる」の印。候補の無い行は plain のまま。
+  テスト: `UiSelectionViewTests.OnlyARowWithCandidates_IsEmphasised`、
+  `WebviewScriptTests.Renderer_UsesTheEditorFontAndNeverDimsARow`
+  （editor 変数 / `.text.muted` は color / `.state-*`・`.text`・`.row` の規則に
+  opacity を含まない）、`Renderer_KnowsEveryUiStateAndStyle` に `emphasis` を追加。
+  **773 件合格**、`dotnet build` 0 エラー。
+  **注意**: `WorkspaceHierarchyTests.ExpandBeforeBackgroundParseFinishes_ShowsInstances`
+  は既知のフレーキー。今回も全体実行で 1 回落ち、**変更を stash して戻すと合格**、
+  戻すと再び合格したので、今回の変更とは無関係（背景 parse との競合）。
+- 直前: **コメント規約を `.agents/rules.md` §6 に追加**（1 件完了）。
   **方針**: 過剰なコメントを削減し、**ADR 的コメント**（理由・代替案・実測の罠・
   仕様の節番号・層をまたぐ契約）を優先して残す。コードから明らかなこと・引数から
   読み取れることは書かない。**1 項目 1 行**。**parse 対象言語の BNF 記述は消さない**

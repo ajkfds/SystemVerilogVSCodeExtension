@@ -450,6 +450,80 @@ public class WebviewScriptTests
         Assert.Contains("'muted'", text);
         Assert.Contains("'selected'", text);
         Assert.Contains("'primary'", text);
+        // UiStyle.Emphasis is the bold "this row has candidates" mark.
+        Assert.Contains("'emphasis'", text);
+        Assert.Contains(".emphasis", text);
+    }
+
+    /// <summary>
+    /// The form must read like the EDITOR: the editor's font, size and
+    /// foreground, and de-emphasis by colour rather than opacity.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The reported symptom.</b> The items of the snippet / auto-connect form
+    /// looked semi-transparent, so the parser's colours came out as pastels.
+    /// </para>
+    /// <para>
+    /// <b>Why.</b> De-emphasis was <c>opacity</c> (<c>.text.muted</c> 0.7,
+    /// <c>.state-empty</c> 0.5, <c>.state-kept</c> 0.6). Opacity applies to the
+    /// whole SUBTREE, so it dimmed the toned runs inside the row as well - and
+    /// the state classes sit on the row, which is the ancestor of every run.
+    /// </para>
+    /// <para>
+    /// A colour cannot do that: <c>color</c> is inherited and a run's own
+    /// <c>style.color</c> (set from the tone table) still wins.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void Renderer_UsesTheEditorFontAndNeverDimsARow()
+    {
+        string text = ReadScript("uiRenderer.js");
+
+        // The editor's font / size / foreground, not the workbench UI font.
+        Assert.Contains("--vscode-editor-font-family", text);
+        Assert.Contains("--vscode-editor-font-size", text);
+        Assert.Contains("--vscode-editor-foreground", text);
+
+        // De-emphasis is a colour.
+        Assert.Contains(".text.muted { color:", text);
+
+        // No row-level dimming anywhere: a `.state-*` / `.text` / `.row` rule
+        // that carried an opacity would wash out the tones inside it. Buttons and
+        // fields may still dim themselves (they hold no toned runs).
+        foreach (string rule in CssRules(text))
+        {
+            if (!rule.Contains("opacity", StringComparison.Ordinal)) continue;
+            Assert.DoesNotContain(".state-", rule);
+            Assert.DoesNotContain(".text", rule);
+            Assert.DoesNotContain(".row", rule);
+        }
+    }
+
+    /// <summary>
+    /// The rules of the shared stylesheet, one per entry, so a test can look at
+    /// what a selector actually declares.
+    /// </summary>
+    private static List<string> CssRules(string text)
+    {
+        int start = text.IndexOf("const RENDERER_CSS = `", StringComparison.Ordinal);
+        Assert.True(start >= 0, "uiRenderer.js must export RENDERER_CSS");
+        start += "const RENDERER_CSS = `".Length;
+        int end = text.IndexOf("\n`;", start, StringComparison.Ordinal);
+        Assert.True(end > start, "the stylesheet literal must be closed");
+
+        // Comments carry prose (and the words ".text" / "opacity"), so they are
+        // removed before a rule is inspected.
+        string css = System.Text.RegularExpressions.Regex.Replace(
+            text.Substring(start, end - start), "/\\*.*?\\*/", string.Empty,
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+
+        List<string> rules = new();
+        foreach (string block in css.Split('}'))
+        {
+            if (block.Contains('{')) rules.Add(block);
+        }
+        return rules;
     }
 
     /// <summary>

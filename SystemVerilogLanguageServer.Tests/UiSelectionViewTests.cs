@@ -247,6 +247,28 @@ public class UiSelectionViewTests
     }
 
     /// <summary>
+    /// Only a row that HAS a candidate is emphasised (bold); a row with nothing
+    /// to pick stays plain, so the bold marks the rows the user can act on.
+    /// </summary>
+    [Fact]
+    public void OnlyARowWithCandidates_IsEmphasised()
+    {
+        UiSelectionView view = new(new UiSelectionModel(new[]
+        {
+            new UiSelectionRow { Key = "with", Label = "with", Candidates = new[] { "sig" } },
+            new UiSelectionRow { Key = "without", Label = "without" },
+        }))
+        {
+            Title = "emphasis",
+        };
+
+        List<UiNode> nodes = Flatten(view.Build());
+
+        Assert.Equal(UiStyle.Emphasis, nodes.First(n => n.Id == "expr:0").Style);
+        Assert.NotEqual(UiStyle.Emphasis, nodes.First(n => n.Id == "expr:1").Style);
+    }
+
+    /// <summary>
     /// A navigation list (Connection Check, the Property form) draws no per-row
     /// decision and no apply button: its rows are places, not values.
     /// </summary>
@@ -284,8 +306,7 @@ public class UiSelectionViewTests
     /// <b>Why.</b> The row state is derived by comparing "what is written" with
     /// "what will be written" - a question only a row that WRITES something can
     /// answer. A destination has neither, so the state came out as
-    /// <see cref="UiState.Empty"/>, and the host paints that class at 50%
-    /// opacity. The dimming was applied to the whole row, colour runs included.
+    /// <see cref="UiState.Empty"/>, which is a decision the row never made.
     /// </para>
     /// <para>
     /// A navigation row is not a decision, so it must report
@@ -310,9 +331,9 @@ public class UiSelectionViewTests
         List<UiNode> nodes = Flatten(tree);
 
         // The row itself must not be marked Empty / Rejected / Kept: every one of
-        // those is a decision state, and the host DIMS all three (`.state-empty`
-        // is 50% opacity, `.state-kept` 60%). `None` maps to no CSS class at all,
-        // which is exactly the "not a stateful row" the enum documents.
+        // those is a decision state, and the glyph / CSS keyed off it would then
+        // describe a decision the row never made. `None` maps to no CSS class at
+        // all, which is exactly the "not a stateful row" the enum documents.
         UiNode row = nodes.First(n => n.Id == "select:0");
         Assert.NotEqual(UiState.Empty, row.State);
         Assert.NotEqual(UiState.Rejected, row.State);
