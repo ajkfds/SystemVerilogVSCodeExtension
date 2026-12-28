@@ -82,7 +82,38 @@ public class MultiBlockInstanceIdentityTests : IDisposable
             capabilities = new { },
         }));
         handler.TryHandleRequest("initialize", doc.RootElement, default, out _);
+
+        // A recording sender, so the pushes can be inspected. It also makes
+        // `rtl/reparse` asynchronous, which is the production behaviour: the
+        // reply precedes the parse and the result arrives by push.
+        handler.NotificationSender = message =>
+        {
+            lock (_pushes) _pushes.Add(message);
+        };
         return handler;
+    }
+
+    /// <summary>Every notification the handler pushed, oldest first.</summary>
+    private readonly List<LspMessage> _pushes = new();
+
+    /// <summary>The pushes recorded so far.</summary>
+    private List<LspMessage> Pushes()
+    {
+        lock (_pushes) return new List<LspMessage>(_pushes);
+    }
+
+    /// <summary>
+    /// Waits until the background re-parse has landed, so the pushes describing
+    /// it are recorded.
+    /// </summary>
+    /// <remarks>
+    /// The parse is backgrounded by design (the message loop keeps serving other
+    /// requests meanwhile), so a test that asserts on its result has to wait -
+    /// the real client is told by the push instead.
+    /// </remarks>
+    private static void WaitForReparse(LspHandler handler)
+    {
+        handler.WaitForPendingReparses(TimeSpan.FromSeconds(30));
     }
 
     /// <summary>abc.sv declares modA/modB/modC; top.sv instantiates all three.</summary>
@@ -217,6 +248,9 @@ public class MultiBlockInstanceIdentityTests : IDisposable
                 instancePathSegments = new[] { Segment },
             });
 
+            // The parse is backgrounded (the reply precedes it), so wait for the
+            // colour table it produces before reading it.
+            WaitForReparse(handler);
             InMemoryFile file = FindFile(handler, abcUri);
             var document = (SystemVerilogCore.Documents.IVerilogTextDocument)file.CodeDocument;
 
@@ -290,15 +324,19 @@ public class MultiBlockInstanceIdentityTests : IDisposable
                      ("u_c", new[] { 0, 3 }),   // fold modA, modB
                  })
         {
-            JsonElement result = Request(handler, "rtl/reparse", new
+            Request(handler, "rtl/reparse", new
             {
                 uri = abcUri,
                 parentUri = topUri,
                 instancePathSegments = new[] { Segment },
             });
 
-            List<int> starts = result.GetProperty("foldRanges").EnumerateArray()
-                .Select(r => r.GetProperty("startLine").GetInt32())
+            // The ranges ride the PUSH, not the reply: the click is answered
+            // before the parse runs (so the message loop keeps serving other
+            // requests), and the fold ranges only exist once it landed.
+            WaitForReparse(handler);
+            List<int> starts = FoldStartsOfLastPush(handler)
+                .Distinct()
                 .OrderBy(v => v)
                 .ToList();
 
@@ -317,9 +355,35 @@ public class MultiBlockInstanceIdentityTests : IDisposable
         LspHandler handler = CreateHandler(out _);
         OpenAll(handler, abcUri, new Uri(Path.Combine(_root, "top.sv")).AbsoluteUri);
 
-        JsonElement result = Request(handler, "rtl/reparse", new { uri = abcUri });
+        Request(handler, "rtl/reparse", new { uri = abcUri });
 
-        Assert.Empty(result.GetProperty("foldRanges").EnumerateArray());
+        // A plain file click folds nothing: the push carries no ranges (see
+        // FoldStartsOfLastPush).
+        WaitForReparse(handler);
+        Assert.Empty(FoldStartsOfLastPush(handler));
+    }
+
+    /// <summary>
+    /// The <c>foldRanges</c> of the most recent <c>rtl/hierarchyInvalidated</c>
+    /// push, as start lines.
+    /// </summary>
+    /// <remarks>
+    /// <b>Read from the push because the reply precedes the parse.</b>
+    /// <c>rtl/reparse</c> answers immediately (the parse is backgrounded so the
+    /// message loop keeps serving other requests), so the fold ranges can only
+    /// travel with the notification that announces the finished parse.
+    /// </remarks>
+    private List<int> FoldStartsOfLastPush(LspHandler handler)
+    {
+        List<int> starts = new();
+        foreach (LspMessage message in Pushes())
+        {
+            if (message.Method != "rtl/hierarchyInvalidated") continue;
+            if (message.Params is not HierarchyInvalidatedParams p || p.FoldRanges == null) continue;
+            starts.Clear();
+            foreach (FoldRangeDto range in p.FoldRanges) starts.Add(range.StartLine);
+        }
+        return starts;
     }
 
     /// <summary>
@@ -349,6 +413,9 @@ public class MultiBlockInstanceIdentityTests : IDisposable
                 instancePathSegments = new[] { Segment },
             });
 
+            // The parse is backgrounded (the reply precedes it), so wait for it
+            // before reading the result it produces.
+            WaitForReparse(handler);
             InMemoryFile file = FindFile(handler, abcUri);
             Assert.Equal(Module, file.SelectedInstance?.ModuleName);
 

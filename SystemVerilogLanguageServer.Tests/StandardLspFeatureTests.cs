@@ -1266,6 +1266,19 @@ public class StandardLspFeatureTests : IDisposable
         handler.TryHandleNotification("textDocument/didChange", doc.RootElement, default);
     }
 
+    /// <summary>
+    /// A watched-file notification that really changed a file pushes
+    /// <c>rtl/hierarchyInvalidated</c>.
+    /// </summary>
+    /// <remarks>
+    /// <b>The file has to exist and differ from what the server holds.</b> The
+    /// handler re-reads only the files the notification names (it used to
+    /// re-scan every workspace root synchronously, which stalled every other
+    /// request), so a notification about a path that is not there changes
+    /// nothing - and correctly says so instead of pushing. The test used to
+    /// report a file that did not exist and pass anyway, because the whole
+    /// workspace was re-scanned and pushed unconditionally.
+    /// </remarks>
     [Fact]
     public void DidChangeWatchedFiles_PushesHierarchyInvalidated()
     {
@@ -1273,9 +1286,13 @@ public class StandardLspFeatureTests : IDisposable
         System.Collections.Generic.List<LspMessage> pushed = new();
         handler.NotificationSender = (msg) => pushed.Add(msg);
 
+        // A real change on disk, reported by the client.
+        string path = Path.Combine(_root, "new.sv");
+        File.WriteAllText(path, "module new_m; endmodule\n");
+
         string json = JsonSerializer.Serialize(new
         {
-            changes = new[] { new { uri = new Uri(Path.Combine(_root, "new.sv")).AbsoluteUri, type = 1 } },
+            changes = new[] { new { uri = new Uri(path).AbsoluteUri, type = 1 } },
         });
         using JsonDocument doc = JsonDocument.Parse(json);
         handler.TryHandleNotification("workspace/didChangeWatchedFiles", doc.RootElement, default);
@@ -1286,6 +1303,46 @@ public class StandardLspFeatureTests : IDisposable
             if (m.Method == "rtl/hierarchyInvalidated") { found = true; break; }
         }
         Assert.True(found, "expected rtl/hierarchyInvalidated after watched-file change");
+    }
+
+    /// <summary>
+    /// A notification that changes nothing must NOT push.
+    /// </summary>
+    /// <remarks>
+    /// A push makes the client re-fetch every expanded node. Editors report saves
+    /// of untouched files, build systems rewrite identical output and a touch
+    /// changes only the timestamp - none of which the tree can show. Pushing for
+    /// those turns a busy workspace into a request storm, and the reported
+    /// symptom ("the tree keeps reloading while nothing changed") is exactly
+    /// that.
+    /// </remarks>
+    [Fact]
+    public void DidChangeWatchedFiles_WithUnchangedContent_DoesNotPush()
+    {
+        const string text = "module same_m; endmodule\n";
+        string path = Path.Combine(_root, "same.sv");
+        File.WriteAllText(path, text);
+        string uri = new Uri(path).AbsoluteUri;
+
+        LspHandler handler = CreateInitializedHandler();
+
+        System.Collections.Generic.List<LspMessage> pushed = new();
+        handler.NotificationSender = (msg) => pushed.Add(msg);
+
+        // Same bytes on disk: nothing the tree shows can have changed. The file
+        // is already known from the initial scan, so this is the "touched, not
+        // edited" case (editors and build systems report those constantly).
+        string json = JsonSerializer.Serialize(new
+        {
+            changes = new[] { new { uri, type = 2 } },
+        });
+        using JsonDocument doc = JsonDocument.Parse(json);
+        handler.TryHandleNotification("workspace/didChangeWatchedFiles", doc.RootElement, default);
+
+        foreach (LspMessage m in pushed)
+        {
+            Assert.NotEqual("rtl/hierarchyInvalidated", m.Method);
+        }
     }
 
     [Fact]
