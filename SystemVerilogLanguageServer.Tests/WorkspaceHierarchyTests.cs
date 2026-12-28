@@ -1920,9 +1920,15 @@ public class WorkspaceHierarchyTests : IDisposable
         InMemorySystemVerilogCore core = new();
         LspHandler handler = CreateInitializedHandler(core);
 
+        // <b>Locked, because a re-parse is backgrounded now.</b> The pushes are
+        // written from the parse's task while this test reads the list, which
+        // threw "Collection was modified" - the same reason the server's own
+        // pushes are serialised by the writer.
         var pushed = new System.Collections.Generic.List<string>();
         handler.NotificationSender = message =>
-            pushed.Add(JsonSerializer.Serialize(message));
+        {
+            lock (pushed) pushed.Add(JsonSerializer.Serialize(message));
+        };
 
         foreach (var name in new[] { "leaf.sv", "top.sv", "ordered.sv" })
         {
@@ -1938,6 +1944,9 @@ public class WorkspaceHierarchyTests : IDisposable
             using JsonDocument reparse = JsonDocument.Parse(JsonSerializer.Serialize(new { uri }));
             handler.TryHandleRequest("rtl/reparse", reparse.RootElement, default, out _);
         }
+        // The parses run in the background (the reply precedes them), so wait
+        // before reading the diagnostics they publish.
+        handler.WaitForPendingReparses(System.TimeSpan.FromSeconds(60));
 
         // named form: the overridden width (5) must be compared, not the default (8)
         Assert.Contains(pushed, json => MentionsFileWithMismatch(json, "top.sv"));
