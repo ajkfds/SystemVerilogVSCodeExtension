@@ -170,7 +170,12 @@ namespace SystemVerilogLanguageServer.Tests
             if (skip) return;
 
             Assert.Contains("public bool Incomplete =>", source, StringComparison.Ordinal);
-            Assert.Contains("if (setup.Incomplete) return null;", source, StringComparison.Ordinal);
+            // The guard still refuses to hand back a short list - it now also
+            // reports WHY (the partial setup goes out through `incomplete`), so
+            // the pin is on the refusal, not on one exact statement.
+            Assert.Contains("if (setup.Incomplete)", source, StringComparison.Ordinal);
+            Assert.Contains("incomplete = setup;", source, StringComparison.Ordinal);
+            Assert.Contains("return null;", source, StringComparison.Ordinal);
         }
 
         /// <summary>
