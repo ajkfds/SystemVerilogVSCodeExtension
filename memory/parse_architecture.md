@@ -176,6 +176,53 @@ walk スレッドで設定した `AsyncLocal` は**ワーカーのプールス�
 
 ## 3. 階層 walk の構造
 
+### 3.0 2 つの入口: 選択ノード用と全体用
+
+**メニュー行は「選択ノード」の walk を使う。** 全体 walk はホストが明示的に
+呼ぶ API（および全設計が要る行）だけのもの。
+
+| 入口 | 範囲 | いつ使う |
+|---|---|---|
+| `WalkHierarchyAt(file, instancePath, ...)` | **選択ノード 1 つとその下だけ** | Parse All Items / Simulation Setup / ホストの解析要求（`Uri` あり） |
+| `WalkAllHierarchiesToLeaves(projects, first, ...)` | 全 project の全ファイル | ホストが「全設計」を明示した時（`HierarchyAnalysisRequest.Uri` が null） |
+
+**全体 walk が選択に対して間違っている理由**: walk は**全ファイルを起点**に
+するので、選択と無関係なファイル・未解決参照まで parse する。実測で 20 階層
+2 分岐の設計が Simulation Setup で 30 秒を超えた。
+
+**選択 walk が自分でやらなければならないこと**（全体 walk は副作用で
+やっていた。詳細は `state.md` の「メニュー行の parse は選択ノードが範囲」）:
+
+1. `EnsureProjectIndexed`（後から現れた依存を名前解決できるようにする）
+2. 到達したファイルの **plain parse**（instance parse とは別の結果）
+3. そのファイル**自身の第 1 レベル**（collector はファイルノードの子を引く）
+4. `ReparseUnresolved` を**到達したファイル集合だけ**に
+
+**解決できなければ -1 と理由を返し、全体解析へは落ちない。** メニュー行は
+1 ノードについて聞かれており、全体を parse して答えるのは**別の質問への答え**。
+理由は parse log と `window/showMessage` の両方に出る（ログだけでは無反応に見える）。
+
+### 3.0.1 完了済み部分木の再利用
+
+`_completedWalkContent`（キー = `ParsedDocument.KeyGenerator` =
+`WalkNodeIdentity`）が、**前の walk が葉まで降りた内容**を覚える。
+
+| | 記録する | 記録しない |
+|---|---|---|
+| 条件 | 降下が**完走**した | **循環**（パス上の再訪）/ **深さ上限** / キャンセル |
+
+**不完全な結果を「完了」として記録してはいけない**（短い答えを完成として出す）。
+
+**無効化は 2 段**:
+- `InvalidateCompletedWalks()` … 編集・ファイル増減（`InvalidateInstanceTrees` から）
+- **世代キー**（`CurrentTextGeneration`）… 記録時と違えば丸ごと捨てる
+
+片方だけでは不十分。無効化の呼び出し口は複数あり、1 つ取りこぼすと
+**変更した部分木を「もう降りた」と信じて飛ばす**（stale な木が残る）。
+
+**`WalkBelow` / `WalkBelowCore` は bool を返す**（降下が完走したか）。
+`false` は再利用不可の合図で、呼び出し側が積み上げる。
+
 ### 3.1 下方向（探索）
 
 ```
@@ -354,3 +401,7 @@ while (reparseTargets.Count > 0) {
 | `FanOutDescentTests` | fan-out の降下を 1 回にしつつ、全ノードのフラグはクリアされる |
 | `ParseAllItemsReparsesTests` | AllItems は**再 parse** する（cache で答えない）／ただし 1 パス 1 キー／毎回 parse |
 | `DependencyOrderedReparseTests` | 深さ順の上方向と「進展が無ければ打ち切り」（0 パス / 1 パス） |
+| `ParseAllItemsScopeTests` | **メニュー行は選択ノードの範囲だけ**を parse し、解決できなければ全体解析へ落ちない。完了済み部分木の再利用と、編集による無効化 |
+| `ProjectOwnershipResolutionTests` | 同じ相対パスが 2 project にあっても**URI で 1 つに定まる**／root 外のファイルは orphan へ（asking project に入れない） |
+| `SelfTestConfigurationTests` | `--selftest` が**通常起動と同じ `ConfigureProjectSettings`** を handler 構築前に渡す |
+| `BlockCompletionIndentTests` | `begin` 等のブロック補完が**絶対字下げを持たない**（snippet クライアントが base indent を付ける） |

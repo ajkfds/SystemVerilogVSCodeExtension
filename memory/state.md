@@ -1,6 +1,38 @@
 # 現在の状態
 
-- 最終更新: **フォームの見た目を editor に合わせ、候補のある行だけ bold にした**（1 件完了）。
+- 最終更新: **メニュー行の parse を「選択ノードの範囲」に限定した**（6 件完了）。
+  **症状**: RTL Hierarchy でノードを右クリック → Parse All Items / Simulation Setup
+  を実行すると、選択ファイルの後で**無関係なファイルや未解決参照まで全体探索**していた。
+  20 階層 2 分岐の例では SimulationSetup が 30 秒以内に終わらなかった。
+  **原因は 3 つ**:
+  1. **行が全体解析 walk を呼んでいた**。`AnalyzeHierarchyFor` は要求が 1 ノードを
+     指していても `WalkAllHierarchiesToLeaves` を回していた。
+  2. **walk に「もう降りた」記憶が無かった**。walk は**全ファイルを起点**にするので、
+     diamond / fan-out を**起点の数だけ辿り直す**（parse はキャッシュで省けても
+     走査と builder 呼び出しは省けない）。
+  3. **選択が解決できない時に全体解析へフォールバック**していた（該当なし）。
+  **修正**:
+  - `InMemorySystemVerilogCore.WalkHierarchyAt(file, instancePath, ..., out message)` を
+    新設。**選択ノード 1 つとその下だけ**を parse し、`ReparseUnresolved` も
+    **到達したファイル集合だけ**に回す。解決できなければ **-1 と理由**を返し、
+    全体解析へは**落ちない**（画面と parse log に出す）。
+  - `_completedWalkContent`（`WalkNodeIdentity` = `ParsedDocument.KeyGenerator`）で
+    **完了済み部分木を再利用**。**循環・深さ上限・キャンセルは記録しない**
+    （不完全な結果を完成として出さない）。**編集とファイル増減で無効化**し、
+    さらに**世代キー**（`BeginOrContinueWalkContent`）でも自己検証する。
+  - `WalkBelow` / `WalkBelowCore` が **bool** を返す（降下が完走したか）。
+    `WalkAllHierarchiesToLeaves` は**開始時に `CancelHierarchyWalk()`**（全体解析が
+    前景なので投機的探索を止める）。
+  - `NavigateNodeMenuContext` に `ParentUri` / `InstancePathSegments` を追加し、
+    `hierarchy.js` が `rtl/hierarchyMenu` / `rtl/hierarchyMenuInvoke` へ**そのまま転送**。
+    クライアントは判断しない。
+  - `SimulationSetup.Create(..., out incomplete)` を追加し、**不完全なら null +
+    理由**を返す。行は `ReportSetupRefusal` / `ReportParseAllItems` で
+    **parse log と `window/showMessage` の両方**に出す（ログだけでは「無反応」に見える）。
+  - `HierarchyAnalysisResult.SelectionUnresolved` / `Message` を追加（API 経由の
+    ホストも「0 件」と「選択が古い」を区別できる）。`HierarchyAnalysisRequest.Uri` が
+    ある時は**スコープ walk**、無い時だけ従来の全体解析。
+- 直前: **フォームの見た目を editor に合わせ、候補のある行だけ bold にした**（1 件完了）。
   **症状**: snippet / auto-connect のフォームの item が**半透明**に見え、
   文字サイズ・font・色付けも editor と揃っていなかった。
   **原因**: ① `uiRenderer.js` の de-emphasis が `opacity`（`.text.muted` 0.7 /
@@ -847,6 +879,66 @@
 - 進行中: **Cadence SKILL 対応**。`SystemVerilogCore/Skill/` に
   Lexer と Parser を新設した (補完はまだ入れていない)。
   設計と現状は **`memory/skill_support.md`**。
+
+## メニュー行の parse は選択ノードが範囲 (確定)
+
+- **要件**: RTL Hierarchy のノードを右クリックして Parse All Items / Simulation Setup
+  を実行した時、**選択した設計だけ**を処理する。ワークスペースの索引は使ってよいが、
+  **全体のパース完了を待たない・無関係な枝を再パースしない**。古い経路や不正な選択は
+  **画面と parse log に報告**し、**全体解析へフォールバックしない**。
+  ホストが明示的に呼ぶ全体解析 API は従来どおり残す。
+- **症状（実測）**: 選択ファイルを処理した後、無関係なファイルと未解決参照まで
+  全体探索していた。20 階層 2 分岐の例で SimulationSetup が **30 秒以内に終わらない**。
+- **原因 3 つ**:
+  1. **行が全体解析を呼んでいた**。`AnalyzeHierarchyFor` は要求が 1 ノードを指して
+     いても `WalkAllHierarchiesToLeaves`（全 project の全ファイル）を回していた。
+  2. **walk に「もう降りた」記憶が無かった**。walk は**全ファイルを起点**にするので、
+     diamond / fan-out を**起点の数だけ辿り直す**。parse は content cache で省けるが、
+     **走査と builder 呼び出しは省けない**（これが 30 秒の正体）。
+  3. **選択が解決できない時に全体解析へフォールバック**していた。
+- **修正の骨格**:
+  - `WalkHierarchyAt(file, instancePath, token, parseAllItems, out message)` …
+    **選択ノードとその下だけ**。鎖が解決できなければ **-1 + 理由**。
+  - `WalkAllHierarchiesToLeaves` は**全体**（ホストが明示的に呼ぶ API 用に残す）。
+  - `_completedWalkContent`（キー = `ParsedDocument.KeyGenerator`）で
+    **完了済み部分木の降下を再利用**。`WalkBelow` が **bool** を返し、
+    **循環 / 深さ上限 / キャンセルは記録しない**。
+  - **無効化は 2 段**: 編集・ファイル増減で `InvalidateCompletedWalks()`、
+    加えて**世代キー**（`CurrentTextGeneration`）で自己検証。片方だけだと
+    取りこぼした経路で**古い「完了」を信じて変更箇所を飛ばす**。
+  - 全体解析は**前景**なので開始時に `CancelHierarchyWalk()`（投機的な背景 walk を止める）。
+- **スコープ walk が自分でやらなければならないこと（踏んだ罠 3 つ）**:
+  1. **`EnsureProjectIndexed` を呼ぶ**。instantiation → 宣言ファイルの解決は
+     `DefinitionNameSpace` を読むので、後から現れた依存は index されるまで見えない。
+     ヘッダ走査だけで no-op なので安い（**本体は parse しない**）。
+  2. **到達したファイルの plain parse を build する**。instance の parse は
+     `InstancedBuildingBlock.File` に記録され、**ファイルの plain parse は別物**。
+     全体 walk は全ファイルを訪れる副作用でこれを埋めていた。
+  3. **そのファイル自身の第 1 レベルも build する**。collector は
+     `file.FindInstanceItem(name)` で**ファイルノードの子**を引く（instance ノードの
+     子ではない）。片方だけだと compile list が短くなる（`leaf.sv` が落ちた）。
+  4. `ReparseUnresolved` は**到達したファイル集合だけ**に回す（`ReparseUnresolvedFiles`）。
+     全体版は「未解決名を持つ全ファイル」を再 parse する＝選択外の仕事。
+- **報告（ログだけでは足りない）**: `ReportParseAllItems` / `ReportSetupRefusal` が
+  `Global.AppendLog` **と** `ShowUserMessage`（`window/showMessage`）の両方に出す。
+  OutputChannel は開くまで見えないので、ログだけだと**行が無反応**に見える
+  （「行のテキストは『読める場所』に出す」と同じ教訓）。
+- **Simulation Setup の不完全さ**: `SimulationSetup.Create(..., out incomplete)` を追加。
+  **不完全なら null を返す**（短いリストを成功として出さない）が、**理由は返す**
+  （`IncompleteReasons`）。行はそれを出して「なぜ答えが無いか」を言う。
+- **クライアントは判断しない**: `hierarchy.js` は `node.instancePathSegments` /
+  `node.parentUri` を `rtl/hierarchyMenu` / `rtl/hierarchyMenuInvoke` に**転送するだけ**。
+  何を parse するかはサーバが決める（`parse_architecture.md` の原則 1・3）。
+- テスト: `ParseAllItemsScopeTests`（5 件、ハンドラ経由）
+  - Parse All Items が**選択部分木だけ**を parse（無関係な枝は触らない）
+  - **選択が解決できない時は報告して全体解析へ落ちない**
+  - Simulation Setup も**選択部分木だけ**
+  - 全体 walk の繰り返しが**完了済み部分木を再利用**する
+  - **編集で再利用が無効化**される
+  - `MaxEagerParseFiles = 0` で preparation を index 止まりにする（既定値だと
+    準備が全ファイルを full parse してしまい、行のスコープが観測できない）
+- **修正を戻すと落ちることを確認済み**: `LspHandler.HierarchyMenu.cs` を stash して
+  戻すと 3 件失敗（`Expected: 0 / Actual: 1` = 無関係な枝が parse された）。
 
 ## 依存変更はインスタンス解析キャッシュまで届かせる (確定)
 
