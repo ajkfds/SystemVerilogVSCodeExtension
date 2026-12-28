@@ -1,6 +1,27 @@
 # 現在の状態
 
-- 最終更新: **メニュー行の parse を「選択ノードの範囲」に限定した**（6 件完了）。
+- 最終更新: **応答性 7 件（Messages 追従 / manifest 共通化 / フォーム順序 /
+  reparse 非同期 / hierarchy 通知の枝限定 / walk 内訳ログ / watched files 限定）**。
+  **要点だけ**（詳細は下の「応答性の 7 件 (確定)」）:
+  - `rtl/reparse` の **`Rebuild` / `ForceRebuildAsInstance` を背景化**。応答は
+    「受理した」ことだけを返し、**階層・診断・色・fold は parse 完了後に push**。
+    **通知 sender の無いホスト（テスト）は待つ**（他に結果を知る手段が無い）。
+    **同一文書の reparse は `ReparseLockFor` で直列化**（parse は色 span を
+    **append** するので、重なると前の span が残る — 実測で fold 範囲が重複）。
+  - `rtl/hierarchyInvalidated` に **`expandToken` / `parentExpandToken` / `progress`
+    / `foldRanges`** を追加。**progress は 100ms で抑制、完了は抑制しない**。
+    クライアントは **100ms バケットで合流**（**token の Set** なので別枝を落とさない）。
+  - **watched files は通知が名指ししたファイルだけ**を再読（全体 rescan をやめた）。
+    **内容が同じなら push しない**。`// @project` 用に **登録済みなら他 project の
+    実体をそのまま返す**。
+  - **walk の内訳ログ**（build / lock wait / notify / unresolved pass / total）。
+  - **フォームイベントは到着順**（サーバは session 単位の lock、クライアントは
+    Promise チェーンで描画順も保証）。
+  - **Messages は `publishDiagnostics` で追従**（active scope は**その 1 ファイルだけ**、
+    切替前の応答は**捨てる**）。
+  - **wrapper の manifest は wrapper 自身の定義から生成**（`registerHostRows`）。
+  - `dotnet build` 0 エラー、**796 件合格**。
+- 直前: **メニュー行の parse を「選択ノードの範囲」に限定した**（6 件完了）。
   **症状**: RTL Hierarchy でノードを右クリック → Parse All Items / Simulation Setup
   を実行すると、選択ファイルの後で**無関係なファイルや未解決参照まで全体探索**していた。
   20 階層 2 分岐の例では SimulationSetup が 30 秒以内に終わらなかった。
@@ -879,6 +900,98 @@
 - 進行中: **Cadence SKILL 対応**。`SystemVerilogCore/Skill/` に
   Lexer と Parser を新設した (補完はまだ入れていない)。
   設計と現状は **`memory/skill_support.md`**。
+
+## 応答性の 7 件 (確定)
+
+### 1. `rtl/reparse` の parse を背景化
+
+- **要件**: 大きなファイルの parse 中も他の要求が応答すること。
+- **修正前**: Phase 1 / Phase 2 は背景化済みだったが、**`Rebuild` /
+  `ForceRebuildAsInstance` 自体は要求スレッドで走っていた**ので、その間
+  メッセージループが止まっていた。
+- **修正**: `Task.Run` に移し、応答は **「受理した」ことだけ**を返す。
+  **診断・`semanticTokens/refresh`・`hierarchyInvalidated`（foldRanges 込み）は
+  parse 完了後に push**。`parseKey` はこの応答では null（parse 前なので存在しない）。
+- **通知 sender の無いホスト（テスト）は待つ**: 他に結果を知る手段が無いため。
+  `NotificationSender != null` のときだけ `WaitForPendingReparses` 用に登録する。
+- **罠（実測）**: **同一文書の reparse が重なると色 span が壊れる**。parse は
+  `Colors` / `FoldRegions` に **append** するので、2 本同時だと前の span が残り、
+  **fold 範囲が重複**した（`[0, 6]` が `[0, 0, 6, 6]`）。`ReparseLockFor(uri)` で
+  **文書単位**に直列化（別ファイルは並列のまま）。
+- テスト: `WatchedFileAndReparseAsyncTests.AReparseOfALargeFile_DoesNotBlockOtherRequests`
+  （**parse 実測時間の 1/4** を予算にする比率判定。固定 ms だとマシン速度に縛られる）。
+
+### 2. `rtl/hierarchyInvalidated` は枝を名指しする
+
+- **症状**: クリックした階層と下層を区別できず、どの push でも**展開済みの全ノード**を
+  取り直していた。
+- **修正**: payload に **`expandToken`**（子が揃ったノード）/
+  **`parentExpandToken`**（子の集合が変わったノード）/ **`progress`** /
+  **`foldRanges`** を追加。token は**ツリー自身の addressing**（`ExpandToken`）なので
+  クライアントは**不透明な値として比較するだけ**。
+- **progress は 100ms で抑制、完了は抑制しない**（`ShouldPushProgress`）。抑制は
+  **reason 単位**。完了を遅らせると「parse が終わってからやっと追いつく」に見える。
+- **クライアントは 100ms バケットで合流**し、**token の Set** を持つ
+  （最後の 1 個だけ残すと**別枝の更新を落とす**）。完了 push はバケットを
+  **捨てて即座に**描く。
+- **token の無い push は「全体」**（scan / save / project 変更）。「何も無い」ではない。
+- **キャッシュの参照だけでは通知しない**: `NotifyItemPresentationChanged` は
+  **アイテムが実際に変わった時だけ**呼ばれる（呼び出し元の責務）。push 側で
+  「変わったか」を推測しない。
+
+### 3. watched files は通知対象だけ
+
+- **症状**: ファイル保存の通知で**全ルートを同期再走査**し、他の LSP 要求が待たされた。
+- **修正**: `ReadChangedUris` で**名指しされた URI だけ**を `ApplyWatchedFileChange` に
+  渡す（1 件 = stat + read）。**設定ファイル変更 / URI を特定できない通知**だけ
+  `RescanAllWorkspaceProjects` に落ちる。
+- **内容が同じなら push しない**（`AddOrUpdateFileIfChanged` 相当の判定）。エディタは
+  未変更ファイルの保存も報告し、ビルドは同一出力を書き直し、touch は時刻だけ変える —
+  どれも木に出ない。
+- **削除は `RemoveUnlessOpen`**（open ロックの中で判定と削除を 1 区間に）。
+- **`// @project` のため**: `TryLoadFileFromDisk` は **登録済みなら他 project の実体を
+  そのまま返す**（再読込すると未保存バッファをディスク内容で上書きし、同じ path の
+  2 個目を登録してしまう）。
+- **テストの教訓**: 状態を見るテストでは**この要件を表現できない**（rescan も
+  同一テキストなら entry を保つので観測値が変わらない）。**構造**で固定する
+  （`TheWatchedFileHandler_DoesNotRescanTheWorkspaceUnconditionally`）。
+
+### 4. walk の内訳ログ
+
+- **要件**: parse 時間以外の遅延（ロック待ち / ツリー更新 / 通知）を計測したい。
+- **修正**: `WalkTiming`（`BuildMs` / `LockWaitMs` / `NotifyMs` / `UnresolvedPassMs` /
+  `TotalMs` / `Levels`）を `WalkBelowCore` で計測し、walk の最後に **parse log へ 1 行**。
+  **parse の内側ではなく外側**を測る（parse 自体は既に自分の時間を出す）。
+- 全体 walk は**並列**なので、加算は `Interlocked`。
+
+### 5. フォームイベントの順序
+
+- **症状**: 連続入力でサーバ処理・応答が前後し、**古い状態が後から反映**される。
+- **修正（サーバ）**: `UiSession.EventLock` で**同一フォームのイベントだけ**直列化。
+  グローバルロックにしない（別フォーム・他要求を待たせる）。
+- **修正（クライアント）**: `uiView.js` の `onDidReceiveMessage` が **Promise チェーン**
+  で 1 件ずつ処理。サーバが順序を守っても**描画**は応答順なので、クライアント側も要る。
+
+### 6. Messages は active file に追従
+
+- **要件**: messages は active file に限定し、表示中は対象ファイルの
+  `publishDiagnostics` をきっかけに更新する。**ワークスペース全体を走査しない**。
+  **ファイル切替前の応答で新しい表示を上書きしない**。
+- **修正（サーバ）**: active scope は `FindFileByUri` の**1 ヒット**で答える
+  （全 project × 全 file の走査をやめた）。
+- **修正（クライアント）**: `MessageViewProvider.onDiagnosticsPublished(uri)` が
+  **表示中のファイルの時だけ** `refresh()`。`refresh()` は**要求時の uri / scope を
+  覚え**、応答時に変わっていたら**捨てる**（generation だけでは、切替が作った新しい
+  要求の応答が追い越される場合を拾えない）。
+
+### 7. wrapper の manifest は wrapper の定義から
+
+- **要件**: 利用する wrapper の定義から manifest を生成する共通手段を提供し、
+  **wrapper 固有 ID の差分を作らなくてよくする**。
+- **修正**: `LspManifestTools.RunHierarchyMenuManifest(path, write, registerHostRows)`
+  を追加し、wrapper は `contribution.RegisterRows` を渡す。**コミットされる
+  `package.json` は settings 無しで生成**（= 素のサーバの定義）なので、wrapper 固有の
+  id はリポジトリに現れない。ユーザーのコピーはビルド時にその設定から書かれる。
 
 ## メニュー行の parse は選択ノードが範囲 (確定)
 
