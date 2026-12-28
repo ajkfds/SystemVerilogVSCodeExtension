@@ -197,7 +197,7 @@ dotnet test SystemVerilogLanguageServer.Tests/SystemVerilogLanguageServer.Tests.
 
 | ドキュメント | 内容 |
 |---|---|
-| `.agents/rules.md` | 作業ルール（build / commit / コンテキスト管理） |
+| `.agents/rules.md` | 作業ルール（build / commit / コンテキスト管理 / コメント規約） |
 | `.agents/overview.md` | 本ファイル。目的・設計方針・層 |
 | `memory/state.md` | **現在の状態**（設計方針・進行中・Next Steps） |
 | `memory/history/README.md` | 完了タスクの索引（詳細は `state.md` から退避） |
